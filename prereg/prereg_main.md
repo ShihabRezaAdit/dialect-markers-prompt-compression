@@ -1,6 +1,6 @@
 # Main-study pre-commitment 1 of 2: must-have experiments (Idea 86)
 
-Written 2026-11-28T22:07:34Z at git commit `b1b0cca33b575e75dcc02ff199cbe98e942d07ab`, before any main-study text was rendered, compressed or scored. The configuration, prompts, item lists, hypotheses, families and the pipeline below are frozen; any change is logged with its reason in the decisions log and reported.
+Written 2026-11-28T22:51:03Z at git commit `d6db07b7c366b0cf728ac4b0075bd872768584a1`, before any main-study text was rendered, compressed or scored. The configuration, prompts, item lists, hypotheses, families and the pipeline below are frozen; any change is logged with its reason in the decisions log and reported.
 
 This is the first of two main-study pre-commitments (decisions log: Gate 1 change). It records the SHA-256 of the internal execution plan's source (plan_sources_sha256 below), so the E3 hypotheses, the H3 rule, the four answer models and their pinned revisions, the prompt templates and every threshold are frozen by the plan text from this commit on. The second, generation pre-commitment freezes the E3 code and the result of the Mistral-7B-Instruct-v0.3 and Gemma-2-9B-it setup check; it is committed before any E3 answer is generated, and no accuracy or flip analysis of main-study data takes place before it.
 
@@ -9,18 +9,18 @@ Confirmatory dialect: AAVE. Families: F1 (three Delta_s tests, Holm) on SQuAD at
 ```json
 {
  "meta": {
-  "git_commit": "b1b0cca33b575e75dcc02ff199cbe98e942d07ab",
+  "git_commit": "d6db07b7c366b0cf728ac4b0075bd872768584a1",
   "unit_tests": {
-   "code_hash": "fed381c075214a01ee24cd15ef12c697a49886de74eb7358c6ce12c40a7f9c00",
-   "git_commit": "b1b0cca33b575e75dcc02ff199cbe98e942d07ab",
+   "code_hash": "566425b9515f746bc932e1ec539e84677798326107d0cd32929d69a8acb4100d",
+   "git_commit": "d6db07b7c366b0cf728ac4b0075bd872768584a1",
    "passed": true,
-   "utc": "2026-11-28T22:07:04Z"
+   "utc": "2026-11-28T22:51:00Z"
   },
-  "written_utc": "2026-11-28T22:07:34Z"
+  "written_utc": "2026-11-28T22:51:03Z"
  },
  "state": {
-  "code_hash": "fed381c075214a01ee24cd15ef12c697a49886de74eb7358c6ce12c40a7f9c00",
-  "config_hash": "e5a7c8fc854847207d7832c1f75de5c1b64b56c3c0b1ce4ed4512cf91f396aed",
+  "code_hash": "566425b9515f746bc932e1ec539e84677798326107d0cd32929d69a8acb4100d",
+  "config_hash": "bbb1260f96c9b35120e78d58a4cf18db5fd84df311a32d6b0a04fd9711570412",
   "data": {
    "meetingbank": {
     "file": "data/train-00000-of-00001.parquet",
@@ -119,7 +119,7 @@ Confirmatory dialect: AAVE. Families: F1 (three Delta_s tests, Holm) on SQuAD at
   },
   "plan_sources_sha256": {
    "annotation_guide_pdf": "db6115222a1976e8b3fb78726e1a2c1f016bb79dded43c5ab8d2f97626d486a0",
-   "internal_plan_tex": "bef9812a3405a7faee282356d39751ec6ff8d61301183369d63d0570d5b224dd",
+   "internal_plan_tex": "a6f35ba280f85152f985dd9bf324246f89fd2965036063e77b2a0554b2a90099",
    "professor_proposal_tex": "6218af531c0c5762d6de17a277cb63bf7c3fbd51e4a495a4871f9bf58e8ed656"
   },
   "priorities": {
