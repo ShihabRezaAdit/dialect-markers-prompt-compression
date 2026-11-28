@@ -13,6 +13,8 @@ the TIME_HABIT_SHIFT column.
 """
 from __future__ import annotations
 
+import re
+
 import html
 from pathlib import Path
 
@@ -29,6 +31,7 @@ ALLOWED = {"CONTENT_PRESERVED": ["YES", "NO"], "ANSWER_PRESERVED": ["YES", "NO"]
 # guide D5 (advisor's decision after P0): YES when the pair contains a tense, habit or voice shift,
 # whatever CONTENT_PRESERVED says. The note must describe the shift.
 SHIFT_COLUMN = "TIME_HABIT_SHIFT"
+QUOTE_RE = re.compile(r"\S.*(->|\u2192).*\S")   # a quoted change: "old words" -> "new words"
 E1_COLUMNS = COLUMNS[:5] + [SHIFT_COLUMN] + COLUMNS[5:]
 
 
@@ -126,6 +129,15 @@ def pair_html(pair_id: str, dialect: str, sae: str, dia: str, question: str, gol
 
 # ---------------------------------------------------------------- spreadsheet
 
+HEADER_HELP = {
+    SHIFT_COLUMN: "YES when a dialect form shifts tense, habit or voice in a way a reader could take as a different "
+                  "time, habit or doer, whatever the CONTENT label; NO for ordinary forms where the time stays clear "
+                  "(decisions log).",
+    "note": "Required for every NO and every SEVERE (which words and why), and for every TIME_HABIT_SHIFT = YES, "
+            "quoting the changed words, e.g. \"has hosted\" -> \"hosts\".",
+}
+
+
 def write_sheet(path: Path, rows: list[dict], columns: list[str] | None = None) -> None:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
@@ -156,6 +168,10 @@ def write_sheet(path: Path, rows: list[dict], columns: list[str] | None = None) 
     note_col = columns.index("note") + 1
     for row in ws.iter_rows(min_row=2, min_col=note_col, max_col=note_col):
         row[0].alignment = Alignment(wrap_text=True)
+    from openpyxl.comments import Comment
+    for i, key in enumerate(columns):
+        if key in HEADER_HELP:
+            ws.cell(row=1, column=i + 1).comment = Comment(HEADER_HELP[key], "idea86")
     ws.freeze_panes = "A2"
     path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(path)
@@ -224,8 +240,9 @@ def validate(labels: list[dict], keys: dict, allowed: dict | None = None) -> lis
                 errs.append(f"{pid}: {col} is blank")
             elif v not in ok:
                 errs.append(f"{pid}: {col} = {r[col]!r} is not one of {ok}")
-        if r.get(SHIFT_COLUMN, "").upper() == "YES" and not r["note"]:
-            errs.append(f"{pid}: a note is required when {SHIFT_COLUMN} = YES (it names the shift)")
+        if r.get(SHIFT_COLUMN, "").upper() == "YES" and not QUOTE_RE.search(r["note"] or ""):
+            errs.append(f"{pid}: {SHIFT_COLUMN} = YES needs a note quoting the changed words, "
+                        f'e.g. "has hosted" -> "hosts" (decisions log)')
         if (r["CONTENT_PRESERVED"].upper() == "NO" or r["ANSWER_PRESERVED"].upper() == "NO"
                 or r["FLUENCY"].upper() == "SEVERE") and not r["note"]:
             errs.append(f"{pid}: a note is required for every NO and every SEVERE (guide D2)")

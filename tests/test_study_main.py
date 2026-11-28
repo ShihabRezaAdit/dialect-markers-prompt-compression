@@ -96,7 +96,19 @@ def test_e1_audit_columns_and_shift_note():
            "FLUENCY": "NONE", au.SHIFT_COLUMN: "YES", "note": ""}
     errs = au.validate([row], keys, au.allowed_for(cols))
     assert any("TIME_HABIT_SHIFT" in e for e in errs)
-    assert au.validate([{**row, "note": "habitual be"}], keys, au.allowed_for(cols)) == []
+    # the note must quote the changed words (decisions log)
+    assert any("TIME_HABIT_SHIFT" in e for e in au.validate([{**row, "note": "habitual be"}], keys, au.allowed_for(cols)))
+    assert au.validate([{**row, "note": '"has hosted" -> "hosts"'}], keys, au.allowed_for(cols)) == []
+    assert au.validate([{**row, "note": "was built \u2192 built, voice"}], keys, au.allowed_for(cols)) == []
+    # the sheet explains the rule in the header comments
+    import tempfile
+    from openpyxl import load_workbook
+    with tempfile.TemporaryDirectory() as t:
+        path = Path(t) / "e1_audit.xlsx"
+        au.write_sheet(path, [{"pair_id": "E001", "dialect": "A"}], cols)
+        ws = load_workbook(path).active
+        heads = {c.value: c.comment.text if c.comment else "" for c in ws[1]}
+        assert "quoting the changed words" in heads["note"] and "different" in heads[au.SHIFT_COLUMN]
 
 
 def test_precommit_write_and_verify():
