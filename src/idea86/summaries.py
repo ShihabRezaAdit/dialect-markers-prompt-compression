@@ -59,7 +59,7 @@ def keep_by_length(comp: dict) -> dict:
     out: dict = {}
     for v in comp.values():
         c, kr, n = v.get("compressor"), v.get("achieved_keep_rate"), v.get("n_words")
-        if c is None or kr is None or n is None:
+        if c is None or kr is None or not n or kr != kr:   # no words: no keep rate (kr != kr is NaN)
             continue
         tag = f"{c}" + (f" at {v['rho']}" if v.get("rho") is not None else "")
         lo, hi = next(g for g in LENGTH_GROUPS if g[0] <= n <= g[1])

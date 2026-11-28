@@ -132,3 +132,19 @@ def test_precommit_write_and_verify():
             assert "config_hash" in str(e)
         else:
             raise AssertionError("a changed configuration passed verification")
+
+
+def test_texts_without_words_have_no_keep_rate():
+    """REAL-AAE has tweets whose one side has no word tokens: they must not crash the keep-rate
+    summaries or turn the means into NaN, and they are counted."""
+    from idea86.compress import record
+    from idea86.summaries import keep_by_length
+
+    jobs = [{"job_id": "tweets:1:SAE:L1:0.5", "corpus": "tweets", "pos": 1, "rendering": "SAE", "compressor": "L1",
+             "rho": 0.5, "text": "\U0001F602\U0001F602 !!"},
+            {"job_id": "tweets:2:SAE:L1:0.5", "corpus": "tweets", "pos": 2, "rendering": "SAE", "compressor": "L1",
+             "rho": 0.5, "text": "we was there today"}]
+    comp = {j["job_id"]: record(j, {"compressed_prompt": "we was there" if j["pos"] == 2 else "!!"}, 0.0) for j in jobs}
+    assert comp["tweets:1:SAE:L1:0.5"]["n_words"] == 0
+    kb = keep_by_length(comp)
+    assert all(v["mean"] == v["mean"] for v in kb.values()) and sum(v["n"] for k, v in kb.items() if "words" in k) == 1

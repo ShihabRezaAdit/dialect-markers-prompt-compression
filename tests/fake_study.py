@@ -35,6 +35,7 @@ def make(tmp) -> C.Config:
         paras.append({"pnum": i, "title": f"T{i}", "context": f"Paragraph {i}. " + SAE[i % 2] + " " + SAE[(i + 1) % 2],
                       "questions": [{"qid": f"q{i}_{j}", "question": f"Where is she {j}?", "answers": ["the library"]} for j in range(2)]})
     tweets = [{"aae_text": AAE[r % 2] + f" #{r}", "sae_text": SAE[r % 2] + f" #{r}"} for r in range(60)]
+    tweets[20]["sae_text"] = "\U0001F602\U0001F602 !!"   # a side without word tokens, as in REAL-AAE
     items = E.build_items(paras, tweets, list(range(10, 50)), cfg)
     st = E.Study(cfg)
     C.write_json(st.p("E1", "items.json"), items)

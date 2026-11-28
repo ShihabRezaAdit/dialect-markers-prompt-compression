@@ -7,6 +7,8 @@ Outputs go to runs/E1, runs/E2 and runs/E5. Nothing here reads pilot files (isol
 """
 from __future__ import annotations
 
+import math
+
 import datetime as dt
 import json
 from pathlib import Path
@@ -419,11 +421,21 @@ def measure_e2(st: Study, exclude_methods: tuple = ()) -> dict:
         res["H1b"] = {"supported": bool(res["F1"]["L2"]["holm"]["reject"]), "sign": np.sign(res["F1"]["L2"]["estimate"]).item()}
         res["H1d"] = {"supported": bool(res["F1"]["SC"]["holm"]["reject"]), "sign": np.sign(res["F1"]["SC"]["estimate"]).item()}
     # achieved keep rates per corpus, rendering, compressor and rate
+    # a text with no word tokens (e.g. a tweet of only emoji or a link) has no keep rate; such texts
+    # are left out of keep-rate means and counted (decisions log: bug fix after pre-commitment 1)
     acc: dict = {}
+    no_words: dict = {}
     for r in comp.values():
-        if r.get("achieved_keep_rate") is not None:
-            acc.setdefault(f"{r['corpus']}|{r['rendering']}|{r['compressor']}|{r['rho']}", []).append(r["achieved_keep_rate"])
-    res["keep_rates"] = {k: {"mean": float(np.mean(v)), "n": len(v)} for k, v in sorted(acc.items())}
+        kr = r.get("achieved_keep_rate")
+        key = f"{r['corpus']}|{r['rendering']}|{r['compressor']}|{r['rho']}"
+        if kr is None:
+            continue
+        if not r.get("n_words") or math.isnan(kr):
+            no_words[key] = no_words.get(key, 0) + 1
+            continue
+        acc.setdefault(key, []).append(kr)
+    res["keep_rates"] = {k: {"mean": float(np.mean(v)), "n": len(v), "texts_without_words": no_words.get(k, 0)}
+                         for k, v in sorted(acc.items())}
     res["keep_by_length"] = keep_by_length(comp)
     res["by_tweet_length"] = by_tweet_length(items, comp, rho0, B, seed, margin)
     res["by_feature_type"] = by_feature_type(items, rendered, comp, rho0)

@@ -87,7 +87,7 @@ case "$step" in
             ( export HF_HUB_OFFLINE=0; act compress; ix warmup-compress ) ;;
   test)     ( act stats; ix test ) ;;
   items)    ( act gen; ix items ) ;;
-  precommit) ( act stats; ix precommit ) ;;
+  precommit) ( act stats; ix precommit ${ARGS[@]+"${ARGS[@]}"} ) ;;   # --force re-writes it (logged changes only)
   render)   ( act stats; ix render-jobs )
             n=$(grep -E '^\s+array_tasks:' "$CFG" | awk '{print $2}')
             j=$(cpu_array ix_E1_render "$n")
