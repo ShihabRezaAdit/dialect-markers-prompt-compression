@@ -40,3 +40,18 @@ def test_meetingbank_counts():
     r = M.meetingbank_counts([("The cat is here", "cat here"), ("the dog", "the dog")])
     assert r["documents"] == 2
     assert r["words"]["the"] == [2, 1] and r["words"]["cat"] == [1, 1] and r["words"]["is"] == [1, 0]
+
+
+def test_sc_units_with_split_multibyte_characters():
+    """GPT-2 splits a curly apostrophe or an emoji across tokens; each piece decodes to U+FFFD.
+    Such units must still map to the right words (all REAL-AAE SAE failures were this case)."""
+    R = "\ufffd"
+    text = "I don\u2019t know \U0001F602 why"
+    units = ["I", " don", R, R + R + "t", " know", " " + R + R, R + R, " why"]
+    info = [1.0, 2.0, 9.0, 3.0, 4.0, 8.0, 7.0, 5.0]
+    ws = M.unit_word_scores(text, text, units, info)
+    # words: I, don, t, know, why
+    assert ws == [1.0, 2.0, 3.0, 4.0, 5.0]
+    # accented letters inside a word
+    t2 = "the caf\u00e9 opened"
+    assert M.unit_word_scores(t2, t2, ["the", " caf", R + R, " opened"], [1.0, 2.0, 3.0, 4.0]) == [1.0, 2.0, 4.0]

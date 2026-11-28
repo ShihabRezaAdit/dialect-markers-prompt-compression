@@ -32,6 +32,8 @@ from . import stats as S
 from . import survival as sv
 from .config import read_jsonl, write_json
 
+REPL = "\ufffd"
+NONASCII = r"[^\x00-\x7f]*?"   # stands for the character(s) a U+FFFD run replaced
 SCORER_COMPRESSOR = {"L1": "L1", "L2": "L2", "SC": "SC"}
 
 
@@ -139,14 +141,26 @@ def unit_word_scores(text: str, context: str, units: list[str], info: list[float
     spans, vals, pos = [], [], 0
     for u, v in zip(units, info):
         s_ = u.strip()
-        if not s_:
-            continue
-        i = context.find(s_, pos)
-        if i < 0:
-            raise ValueError(f"unit {s_!r} not found in the cleaned text")
-        spans.append((i, i + len(s_)))
+        if not s_ or not s_.strip(REPL):
+            continue          # empty, or only part of a multi-byte character: covers no word
+        if REPL in s_:
+            # GPT-2 splits a multi-byte character (a curly apostrophe, an accent, an emoji) across
+            # tokens, and each piece decodes to U+FFFD; such a run matches the non-ASCII character(s)
+            # it stands for, or nothing if a neighbouring unit holds them (decisions log: bug fix)
+            pat = "".join(NONASCII if part.startswith(REPL) else re.escape(part)
+                          for part in re.split(f"({REPL}+)", s_) if part)
+            m = re.compile(pat).search(context, pos)
+            if m is None:
+                raise ValueError(f"unit {s_!r} not found in the cleaned text")
+            i, j = m.start(), m.end()
+        else:
+            i = context.find(s_, pos)
+            if i < 0:
+                raise ValueError(f"unit {s_!r} not found in the cleaned text")
+            j = i + len(s_)
+        spans.append((i, j))
         vals.append(v)
-        pos = i + len(s_)
+        pos = j
     # word positions in `context` equal word positions in `text` (checked above); a phrase unit covers
     # several words, so every word gets the mean self-information of the units it overlaps
     out = []
