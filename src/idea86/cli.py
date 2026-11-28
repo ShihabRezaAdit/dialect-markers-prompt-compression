@@ -24,7 +24,8 @@ from .isolation import _inside, check_config, forbidden_roots, install_guard
 
 COMMANDS = ["download", "warmup-render", "warmup-compress", "test", "items", "precommit", "render-jobs", "render",
             "render-collect", "audit-export", "audit-import", "audit-report", "compress-jobs", "compress",
-            "compress-collect", "random-control", "analyze-e2", "mech-score", "mech-meetingbank", "mech-analyze", "status"]
+            "compress-collect", "random-control", "analyze-e2", "mech-score", "mech-meetingbank", "mech-analyze",
+            "x5-render-jobs", "x5-render-collect", "x5-compress-jobs", "x5-compress-collect", "x5-analyze", "status"]
 
 
 def _cmd_test(cfg) -> None:
@@ -82,6 +83,7 @@ def main(argv=None) -> None:
     ap.add_argument("--shard", type=int, help="compress / mech-score: shard index (default SLURM_ARRAY_TASK_ID)")
     ap.add_argument("--nshards", type=int, help="compress / mech-score: number of shards (default from config)")
     ap.add_argument("--sheet", choices=["e1_audit", "e1_relabel"])
+    ap.add_argument("--experiment", choices=["E1", "E2", "X5"], help="render (E1 or X5) / compress (E2 or X5); default E1 / E2")
     ap.add_argument("--force", action="store_true", help="precommit: overwrite (must be logged)")
     a = ap.parse_args(argv)
     cfg = C.load(a.config)
@@ -129,8 +131,11 @@ def main(argv=None) -> None:
         from .render import run_shard
         task = a.task if a.task is not None else int(os.environ.get("SLURM_ARRAY_TASK_ID", "0"))
         ntasks = a.ntasks or cfg["render"]["array_tasks"]
-        rows = run_shard(C.read_jsonl(st.p("E1", "render", "jobs.jsonl")), task, ntasks, cfg["render"])
-        C.write_jsonl(st.p("E1", "render", "shards", f"shard_{task:03d}.jsonl"), rows)
+        exp = a.experiment or "E1"
+        if exp not in ("E1", "X5"):
+            ap.error("render: --experiment E1 or X5")
+        rows = run_shard(C.read_jsonl(st.p(exp, "render", "jobs.jsonl")), task, ntasks, cfg["render"])
+        C.write_jsonl(st.p(exp, "render", "shards", f"shard_{task:03d}.jsonl"), rows)
         print(f"[render] task {task}/{ntasks}: {len(rows)} texts, {sum(not r['ok'] for r in rows)} failed")
     elif a.command == "render-collect":
         E.step_render_collect(st)
@@ -152,11 +157,14 @@ def main(argv=None) -> None:
         if not a.compressor:
             ap.error("--compressor is required")
         from .compress import run_jobs
-        i, n = _shard_args(a, ap, cfg["compress"]["shards"][a.compressor])
-        jobs = E.shard(C.read_jsonl(st.p("E2", "compress", f"jobs_{a.compressor}.jsonl")), i, n)
+        exp = a.experiment or "E2"
+        if exp not in ("E2", "X5"):
+            ap.error("compress: --experiment E2 or X5")
+        i, n = _shard_args(a, ap, cfg["compress" if exp == "E2" else "x5"]["shards"][a.compressor])
+        jobs = E.shard(C.read_jsonl(st.p(exp, "compress", f"jobs_{a.compressor}.jsonl")), i, n)
         rows = run_jobs(jobs, a.compressor, cfg)
-        C.write_jsonl(st.p("E2", "compress", a.compressor, f"shard_{i:03d}.jsonl"), rows)
-        C.write_json(st.p("E2", "provenance", f"compress_{a.compressor}_{i:03d}.json"),
+        C.write_jsonl(st.p(exp, "compress", a.compressor, f"shard_{i:03d}.jsonl"), rows)
+        C.write_json(st.p(exp, "provenance", f"compress_{a.compressor}_{i:03d}.json"),
                      C.provenance(cfg, "compress", {"compressor": a.compressor, "shard": i, "nshards": n, "n": len(rows)}))
         print(f"[compress] {a.compressor} shard {i}/{n}: {len(rows)} texts")
     elif a.command == "compress-collect":
@@ -177,6 +185,24 @@ def main(argv=None) -> None:
         E5.step_meetingbank(st)
     elif a.command == "mech-analyze":
         E5.step_analyze(st)
+    elif a.command == "x5-render-jobs":
+        verify(cfg)
+        from . import x5
+        x5.step_render_jobs(st)
+    elif a.command == "x5-render-collect":
+        from . import x5
+        x5.step_render_collect(st)
+    elif a.command == "x5-compress-jobs":
+        verify(cfg)
+        from . import x5
+        x5.step_compress_jobs(st)
+    elif a.command == "x5-compress-collect":
+        from . import x5
+        x5.step_compress_collect(st)
+    elif a.command == "x5-analyze":
+        from . import x5
+        x5.analyze(st)
+        print(f"[x5-analyze] report -> {st.p('X5', 'report', 'X5_report.md')}")
     elif a.command == "status":
         _status(st)
 

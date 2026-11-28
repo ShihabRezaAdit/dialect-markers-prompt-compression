@@ -20,7 +20,7 @@ from .survival import achieved_keep_rate, tokens
 
 SEED = 86
 ITERATIVE_SIZE = 200   # internal plan: LLMLingua window; per text min(200, text length)
-RENDER_INDEX = {"S": 0, "A": 1, "C": 2, "SAE": 0, "AAE": 1, "MAE": 0}
+RENDER_INDEX = {"S": 0, "A": 1, "C": 2, "SAE": 0, "AAE": 1, "MAE": 0, "RAAE": 3}   # RAAE: X5 rendered tweets (new index; existing seeds unchanged)
 
 
 def _path(cfg, key: str) -> str:

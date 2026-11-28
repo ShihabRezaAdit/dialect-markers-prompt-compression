@@ -78,3 +78,24 @@ def run_all(cfg) -> dict:
     return {"retention": C.read_json(st.p("E2", "results", "retention.json")),
             "mechanism": C.read_json(st.p("E5", "results", "mechanism.json")),
             "audit": C.read_json(st.p("E1", "results", "audit.json"))}
+
+
+def make_x5(cfg) -> None:
+    """Fake X5 renderings (SAE tweet -> rule-like AAVE) and compressions, after make() and run_all()."""
+    from idea86 import study as E
+    from idea86 import x5
+    from idea86.compress import record
+
+    st = E.Study(cfg)
+    items = st.items()
+    rendered = {}
+    for t in items["tweets"]:
+        txt = t["sae"].replace("were not", "wasn't").replace("is always", "be").replace("is going to", "finna")
+        rendered[f"tweet:{t['pos']}:A"] = {"job_id": f"tweet:{t['pos']}:A", "kind": "tweet", "pos": t["pos"],
+                                            "ok": True, "text": txt, "method": "whole", "rules": []}
+    C.write_json(st.p("X5", "render", "rendered.json"), rendered)
+    for c, js in x5.build_compress_jobs(st).items():
+        C.write_jsonl(st.p("X5", "compress", f"jobs_{c}.jsonl"), js)
+        C.write_jsonl(st.p("X5", "compress", c, "shard_000.jsonl"),
+                      [record(j, {"compressed_prompt": fake_compress(j["text"], c, j["rho"])}, 0.0) for j in js])
+    x5.step_compress_collect(st)

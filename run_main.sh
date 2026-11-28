@@ -22,6 +22,11 @@
 #   mech             submit the mechanism scorers L1, L2, SC as GPU arrays
 #   mech-shard       re-submit one shard: ./run_main.sh mech-shard <L1|L2|SC> <index>
 #   mech-analyze     MeetingBank counts, then the E5 tables and report
+#   x5-render        X5 (exploratory): render the SAE side of the REAL-AAE tweets into AAVE (CPU array)
+#   x5-render-collect  merge the X5 rendering shards
+#   x5-compress      compress the rendered tweets with L1, L2, SC (GPU arrays)
+#   x5-compress-collect  merge them and build R (matched to L2)
+#   x5-analyze       rendered versus natural AAE, and the matched-feature check
 #   status           which outputs exist
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -119,6 +124,20 @@ case "$step" in
             j=$(gpu_array "ix_E5_$s" "$i" "$(envof "$s")" mech-score --scorer "$s" --nshards "$n")
             echo "submitted scorer $s shard $i: job $j" ;;
   mech-analyze) ( act gen; ix mech-meetingbank ) && ( act stats; ix mech-analyze ) ;;
+  x5-render) ( act stats; ix x5-render-jobs )
+            n=$(grep -E '^\s+array_tasks:' "$CFG" | awk '{print $2}')
+            j=$(cpu_array ix_X5_render "$n" --experiment X5)
+            echo "submitted X5 rendering array $j ($n tasks); when all finish: ./run_main.sh x5-render-collect" ;;
+  x5-render-collect) ( act stats; ix x5-render-collect ) ;;
+  x5-compress) ( act stats; ix x5-compress-jobs )
+            for c in L1 L2 SC; do
+              n=$(shards x5 $c)
+              j=$(gpu_array "ix_X5_$c" "0-$((n - 1))" "$(envof $c)" compress --compressor $c --nshards "$n" --experiment X5)
+              echo "submitted X5 $c: array $j ($n shards)"
+            done
+            echo "when all finish: ./run_main.sh x5-compress-collect" ;;
+  x5-compress-collect) ( act stats; ix x5-compress-collect ) ;;
+  x5-analyze) ( act stats; ix x5-analyze ) ;;
   status)   ( act stats; ix status ) ;;
-  *) sed -n '2,25p' "$0"; exit 1 ;;
+  *) sed -n '2,31p' "$0"; exit 1 ;;
 esac
