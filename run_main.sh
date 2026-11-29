@@ -29,7 +29,7 @@
 #   x5-analyze       rendered versus natural AAE, and the matched-feature check
 #   --- second pre-commitment (generation; RUNBOOK in README.md) ---
 #   download-gen     free-space check, the six answer models, SQuAD train (login node, internet)
-#   setup            setup-check items and their L1 compression (1 GPU task)
+#   setup-check      setup-check items and their L1 compression (1 GPU task)
 #   setup-gen        setup check: each of M3, M4, M1F, M5F answers the 200 prompts twice (1 GPU task each)
 #   setup-report     identical answers per model, pass flag, noise floor
 #   x4-smoke         X4 smoke check: 20 passages x L1, L2, SC with markers protected (3 GPU tasks)
@@ -153,7 +153,7 @@ case "$step" in
   x5-compress-collect) ( act stats; ix x5-compress-collect ) ;;
   x5-analyze) ( act stats; ix x5-analyze ) ;;
   download-gen) ( export HF_HUB_OFFLINE=0; act gen; ix download-gen ) ;;
-  setup)    ( export HF_HUB_OFFLINE=0; act gen; ix setup-items )
+  setup-check) ( export HF_HUB_OFFLINE=0; act gen; ix setup-items )
             j=$(gpu_array ix_SETUP_L1 0 compress compress --compressor L1 --nshards 1 --experiment SETUP)
             echo "submitted setup-check L1 compression: job $j; when done: ./run_main.sh setup-collect, then ./run_main.sh setup-gen" ;;
   setup-collect) ( act stats; ix setup-collect ) ;;

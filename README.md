@@ -41,7 +41,7 @@ prereg_main.md each time. Code written later is recorded only in `prereg/prereg_
 
 E3 (accuracy and flips, with E5b), E4 (the realistic arm), X4 (marker protection) and X6 (scale and
 precision) are frozen by `prereg/prereg_gen.md`, written after the setup check and the X4 smoke check
-and committed before any answer is generated. Order: `download-gen`, `setup`, `setup-collect`,
+and committed before any answer is generated. Order: `download-gen`, `setup-check`, `setup-collect`,
 `setup-gen`, `setup-report`, `x4-smoke`, `x4-smoke-report`, `e3-prompts`, `test`, `precommit-gen`;
 then `gen E3`, `e4` / `e4-collect` / `gen E4`, `x4` / `x4-collect` / `gen X4`, `gen X6`, and the
 `analyze-*` steps. A generation task appends its answers as it goes; a task stopped by the time
