@@ -37,14 +37,19 @@ decisions-log entry; it is then reported as a change to finished experiments. Th
 to `runs/setup/frozen_baseline.json` (so compute nodes need no git) and re-checked against
 prereg_main.md each time. Code written later is recorded only in `prereg/prereg_gen.md`.
 
-## Second pre-commitment (generation)
+## Second and third pre-commitments (generation)
 
-E3 (accuracy and flips, with E5b), E4 (the realistic arm), X4 (marker protection) and X6 (scale and
-precision) are frozen by `prereg/prereg_gen.md`, written after the setup check and the X4 smoke check
-and committed before any answer is generated. Order: `download-gen`, `setup-check`, `setup-collect`,
-`setup-gen`, `setup-report`, `x4-smoke`, `x4-smoke-report`, `e3-prompts`, `test`, `precommit-gen`;
-then `gen E3`, `e4` / `e4-collect` / `gen E4`, `x4` / `x4-collect` / `gen X4`, `gen X6`, and the
-`analyze-*` steps. A generation task appends its answers as it goes; a task stopped by the time
-limit is re-submitted with `gen-shard` and resumes.
+E3 (accuracy and flips, with E5b), E4 (the realistic arm) and X6 (scale and precision) are frozen by
+`prereg/prereg_gen.md`, written after the setup check and committed before any answer is generated. It
+records one SHA-256 per module and per configuration section, and every E3, E4 and X6 step checks them.
+X4 (marker protection) has its own pre-commitment, `prereg/prereg_x4.md`, written after the X4 smoke
+check passes, so X4 does not hold up E3. Order: `download-gen`, `setup-check`, `setup-collect`,
+`setup-gen`, `setup-report`, `e3-prompts`, `test`, `precommit-gen`; then `gen E3`, `e4` / `e4-collect` /
+`gen E4`, `gen X6`. X4: `x4-smoke`, `x4-smoke-report`, `test`, `precommit-x4`, then `x4` / `x4-collect` /
+`gen X4`. Then the `analyze-*` steps. A generation task appends its answers as it goes; a task stopped by
+the time limit is re-submitted with `gen-shard` and resumes.
+
+`l1-tail` is an analysis of E2's L1 outputs only (which words fall in llmlingua's compressed windows and
+which in the uncompressed tail); it writes to `runs/L1TAIL` and changes nothing in E2.
 
 Source texts, rendered texts and annotation sheets are never committed; they move by scp.

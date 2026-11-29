@@ -111,9 +111,10 @@ def freeze(cfg) -> None:
     import json
 
     from idea86 import prereg as P
-    base = {"commit": "fake", "config": {k: v for k, v in cfg.items() if not k.startswith("_")},
+    later = ("generate", "setup_check", "e4", "x4", "x6", "frozen_changes")   # sections added after prereg_main.md
+    base = {"commit": "fake", "config": {k: v for k, v in cfg.items() if not k.startswith("_") and k not in later},
             "modules": {p.name: C.sha256_file(p) for p in C.PKG_DIR.glob("*.py")}}
-    state = {"code_hash": C.code_hash(), "config_hash": cfg.hash}
+    state = {"code_hash": C.code_hash(), "config_hash": C.stable_hash(base["config"])}
     P.path(cfg).parent.mkdir(parents=True, exist_ok=True)
     P.path(cfg).write_text("```json\n" + json.dumps({"state": state, "meta": {"git_commit": "fake"}}) + "\n```\n", encoding="utf-8")
     C.write_json(P.baseline_file(cfg), base)

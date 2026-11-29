@@ -230,3 +230,25 @@ def test_texts_without_words_have_no_keep_rate():
     assert comp["tweets:1:SAE:L1:0.5"]["n_words"] == 0
     kb = keep_by_length(comp)
     assert all(v["mean"] == v["mean"] for v in kb.values()) and sum(v["n"] for k, v in kb.items() if "words" in k) == 1
+
+
+def test_l1_tail_regions_and_analysis():
+    """The E2 L1 window diagnostic: covered tokens as llmlingua 0.2.2's loop leaves them (checked against the
+    package's own iterative_compress_prompt with a stand-in model), word regions and the per-region numbers."""
+    from idea86 import l1tail as T
+
+    assert [T.covered(n, w) for n, w in ((290, 200), (399, 200), (400, 200), (490, 200), (686, 200), (150, 150))] == \
+        [199, 399, 399, 399, 599, 149]
+    text = "aa bb cc dd"
+    offs = [(0, 2), (2, 5), (5, 8), (8, 11)]              # one token per word, leading space attached
+    assert T.word_regions(text, offs, 2) == ["window", "window", "tail", "tail"]
+    assert T.word_regions(text, [(0, 2), (2, 5), (5, 7), (7, 11)], 3) == ["window", "window", "straddle", "tail"]
+    texts = {("squad", 1, "S"): "the man is at home now", ("squad", 1, "A"): "the man be at home now"}
+    regions = {k: ["window", "window", "window", "window", "tail", "tail"] for k in texts}
+    records = {("squad", 1, "S", 0.5): {"compressed": "man is home now"}, ("squad", 1, "A", 0.5): {"compressed": "man home now"}}
+    r = T.analyze(texts, regions, records, [0.5], 200, 86)
+    kb = r["keep_by_region"]["squad|S|0.5"]
+    assert kb["window"]["words"] == 4 and abs(kb["window"]["keep_rate_words"] - 0.5) < 1e-12 and kb["tail"]["keep_rate_words"] == 1.0
+    ds = r["delta_s"]["squad|0.5"]
+    assert ds["all"]["estimate"] == -1.0 and ds["window"]["estimate"] == -1.0 and ds["tail"]["n"] == 0
+    assert r["tail_size"]["squad"]["mean_tail_words"] == {"S": 2.0, "A": 2.0}

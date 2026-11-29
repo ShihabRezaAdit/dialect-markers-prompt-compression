@@ -1,5 +1,5 @@
-"""Second pre-commitment: setup-check items and result, E3/E4/X4/X6 prompts and analyses, E5b, the X4
-protection helpers and smoke report, and the generation pre-commitment. Synthetic data only."""
+"""Second and third pre-commitments: setup-check items and result, E3/E4/X4/X6 prompts and analyses, E5b,
+the X4 protection helpers and smoke report, and the generation and X4 pre-commitments. Synthetic data only."""
 import sys
 import tempfile
 from pathlib import Path
@@ -15,6 +15,7 @@ from idea86 import protect as CP  # noqa: E402
 from idea86 import config as C  # noqa: E402
 from idea86 import gen as G  # noqa: E402
 from idea86 import study as E  # noqa: E402
+from idea86 import x4 as X4  # noqa: E402
 from idea86.data import pilot_sample  # noqa: E402
 from idea86.score import answer_survives  # noqa: E402
 
@@ -61,14 +62,6 @@ def test_protection_helpers():
     t = "She always be studying at the library, and he ain't there."
     spans = CP.protect_spans(t, [2, 9])
     assert [t[a:b] for a, b in spans] == ["be", "ain't"]
-    r = CP.other_rate(t, [2, 9], 0.5)
-    assert abs(r * (11 - 2) + 2 - 0.5 * 11) < 1e-9
-    s = CP.structured_text(t, spans, r)
-    import re
-    pat = r"<llmlingua\s*(?:,\s*rate\s*=\s*([\d\.]+))?\s*(?:,\s*compress\s*=\s*(True|False))?\s*(?:,\s*rate\s*=\s*([\d\.]+))?\s*(?:,\s*compress\s*=\s*(True|False))?\s*>([^<]+)</llmlingua>"
-    m = re.findall(pat, s)       # the package's own segment pattern (llmlingua 0.2.2)
-    assert "".join(x[4] for x in m) == t and [x[4] for x in m if x[1] == "False"] == ["be", "ain't"]
-    assert all(float(x[0]) > 0 for x in m if x[0])
     st = {"text": t, "spans": spans, "cursor": 0, "misaligned": 0, "forced": 0}
     words = ["▁She", "▁always", "▁be", "▁studying", "▁at", "▁the", "▁library", ",",
              "▁and", "▁he", "▁ain't", "▁there", "."]
@@ -127,13 +120,13 @@ def test_e3_e4_x4_x6_pipeline_on_fake_study():
         r4 = G.e4_analysis(items, comp_b, cfg, e4a, {m: ans[m] for m in ("M1", "M2")})
         assert abs(r4["LL"]["delta_a"]) < 1e-12 and "H2" in r4 and "gamma|M1|LL" in r4["arm_b_accuracy"]
         # X4
-        xj = G.x4_jobs(items, rendered, cfg)
+        xj = X4.x4_jobs(items, rendered, cfg)
         assert {j["source"] for j in xj} >= {"rule"} and all(j["protect"] for j in xj)
         x4 = {j["job_id"]: {"compressed": j["text"], "source": j["source"], "compressor": j["compressor"],
                             "corpus": j["corpus"], "achieved_keep_rate": 1.0} for j in xj}
-        xp = G.x4_prompts(items, rendered, e2, x4, cfg)
-        x4a = {m: G.x4_answer_map(_answers(xp, items)) for m in ("M1",)}
-        r = G.x4_analysis(items, rendered, e2, x4, {"M1": ans["M1"]}, x4a, prim, cfg)
+        xp = X4.x4_prompts(items, rendered, e2, x4, cfg)
+        x4a = {m: X4.x4_answer_map(_answers(xp, items)) for m in ("M1",)}
+        r = X4.x4_analysis(items, rendered, e2, x4, {"M1": ans["M1"]}, x4a, prim, cfg)
         cell = r["retention"]["rule|squad|L1"]
         assert cell["n"] > 0 and "delta_s_protected" in cell
         assert "gamma|rule|M1|L1" in r["accuracy"]
@@ -147,11 +140,56 @@ def test_e3_e4_x4_x6_pipeline_on_fake_study():
 def test_smoke_report_rules():
     t = "she be working at the library today"
     jobs = [{"job_id": f"squad:1:A:{c}:0.5:smoke", "compressor": c, "pos": 1, "text": t, "protect": [1]} for c in ("L1", "L2", "SC")]
-    rows = [{"job_id": j["job_id"], "compressed": "be library today", "achieved_keep_rate": 3 / 7} for j in jobs]
+    rows = [{"job_id": j["job_id"], "compressed": "be library today", "achieved_keep_rate": 3 / 7,
+             "dropped_protected": 0, "unmatched_spans": 0} for j in jobs]
     e2 = {f"squad:1:A:{c}:0.5": {"achieved_keep_rate": 0.45} for c in ("L1", "L2", "SC")}
-    assert G.smoke_report(jobs, rows, e2)["passed"]
-    rows[0] = {**rows[0], "compressed": "working library today"}
-    assert not G.smoke_report(jobs, rows, e2)["L1"]["passed"]
+    assert X4.smoke_report(jobs, rows, e2)["passed"]
+    rows[0] = {**rows[0], "dropped_protected": 1}             # the package dropped a protected token
+    assert not X4.smoke_report(jobs, rows, e2)["L1"]["passed"]
+    rows[0] = {**rows[0], "dropped_protected": None}          # decisions not read: not counted as kept
+    rep = X4.smoke_report(jobs, rows, e2)["L1"]
+    assert not rep["passed"] and rep["decisions_not_read"] == 1
+    rows[0] = {**rows[0], "dropped_protected": 0, "unmatched_spans": 1}
+    assert not X4.smoke_report(jobs, rows, e2)["L1"]["passed"]
+    rows[0] = {**rows[0], "unmatched_spans": 0, "compressed": "bestudying library today"}   # kept, glued
+    rep = X4.smoke_report(jobs, rows, e2)["L1"]
+    assert rep["passed"] and rep["all_markers_at_own_position"] == 1 and rep["all_markers_separate_words"] == 0
+    rows[0] = {**rows[0], "achieved_keep_rate": 0.9}
+    assert not X4.smoke_report(jobs, rows, e2)["L1"]["passed"]
+
+
+def test_markers_at_own_position():
+    t = "culture to that point that the thing"
+    assert X4.markers_in_output(t, [2], "culture to that the thing")
+    assert X4.markers_in_output("he ain't there", [1], "he ain'tthere")          # glued, own stretch
+    assert not X4.markers_in_output("we be here and be there", [1], "we here and be there")  # only elsewhere
+
+
+def test_package_decisions_are_read_back():
+    """L2: the package's own word labels from __compress; SC: its masked units, recomputed and checked."""
+    class FakePC:
+        def _PromptCompressor__merge_token_to_word(self, words, probs):
+            return list(words), [list(p) for p in probs], None
+
+        def _PromptCompressor__compress(self, words, probs):
+            w, p, _ = self._PromptCompressor__merge_token_to_word(words, probs)
+            return ["".join(x for x, q in zip(w, p) if q[0] > 0.5)], [w], [[int(q[0] > 0.5) for q in p]]
+
+    CP.install_l2_hook(FakePC)
+    pc = FakePC()
+    text = "she be working"
+    pc._idea86_protect = {"text": text, "spans": CP.protect_spans(text, [1]), "cursor": 0, "misaligned": 0, "forced": 0}
+    pc._PromptCompressor__compress(["▁she", "▁be", "▁working"], [[0.9], [0.1], [0.2]])
+    st = pc._idea86_protect
+    assert st["forced"] == 1 and st["dropped"] == 0 and st["spans_hit"] == {0}
+    keep = CP.sc_decisions(["a", "b", "c", "d"], [1.0, 5.0, 2.0, 9.0], 0.5, ["a", "c"])
+    assert keep == [False, True, False, True]
+    try:
+        CP.sc_decisions(["a", "b"], [1.0, 5.0], 0.5, ["b"])
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a disagreement with the package's masked units was not caught")
 
 
 def test_ols_cluster_recovers_slope():
@@ -183,22 +221,53 @@ def test_generation_precommitment():
         C.write_json(st.p("SETUP", "results", "setup_check.json"),
                      {m: {"prompts": 200, "identical": 200, "passed": True, "noise_floor_uncompressed": 0.0, "flips_usable": True}
                       for m in cfg["setup_check"]["models"]})
-        C.write_json(st.p("X4SMOKE", "results", "smoke.json"), {"passed": False, "L1": {}, "L2": {}, "SC": {}})
         fake_study.run_all(cfg)
         G.step_e3_prompts(st)
         C.write_json(P.unit_tests_file(cfg), {"passed": True, "code_hash": C.code_hash()})
+        P.write_gen(cfg)                       # X4's smoke check is not needed for E3, E4 and X6
+        P.verify_gen(cfg)
+        gs = P._gen_state(cfg)
+        fc = gs["frozen_check"]
+        assert fc["prereg_main_code_hash"] == C.code_hash() and all(m["status"] == "identical" for m in fc["modules"].values())
+        assert "cli.py" not in fc["modules"] and "compress.py" in fc["modules"]
+        fz = gs["frozen_sha256"]
+        assert "module:gen.py" in fz and "module:generate.py" in fz and "config:e4" in fz
+        assert not any(k in fz for k in ("module:x4.py", "module:protect.py", "module:cli.py", "config:x4"))
+        # X4 settings are not frozen by prereg_gen.md; E4 settings are, unless the change is logged
+        P.verify_gen(C.Config({**cfg, "x4": {**cfg["x4"], "smoke_passages": 99}}))
+        e4 = C.Config({**cfg, "e4": {**cfg["e4"], "shards": {"LL": 99}}})
         try:
-            P.write_gen(cfg)
+            P.verify_gen(e4)
+        except P.PreregError as e:
+            assert "config:e4" in str(e)
+        else:
+            raise AssertionError("a changed E4 setting passed verification")
+        new_sha = C.stable_hash(e4["e4"])
+        P.verify_gen(C.Config({**e4, "frozen_changes": {"gen:config:e4": {"sha256": new_sha, "decision": "row X"}}}))
+        # third pre-commitment: X4, after its smoke check
+        try:
+            P.write_x4(cfg)
         except P.PreregError as e:
             assert "smoke" in str(e)
         else:
-            raise AssertionError("written although the X4 smoke check failed")
+            raise AssertionError("prereg_x4 written without a smoke check")
+        C.write_json(st.p("X4SMOKE", "results", "smoke.json"), {"passed": False, "L1": {}, "L2": {}, "SC": {}})
+        try:
+            P.write_x4(cfg)
+        except P.PreregError as e:
+            assert "did not pass" in str(e)
+        else:
+            raise AssertionError("prereg_x4 written although the smoke check failed")
         C.write_json(st.p("X4SMOKE", "results", "smoke.json"), {"passed": True, "L1": {}, "L2": {}, "SC": {}})
-        P.write_gen(cfg)
-        P.verify_gen(cfg)
-        fc = P._gen_state(cfg)["frozen_check"]
-        assert fc["prereg_main_code_hash"] == C.code_hash() and all(m["status"] == "identical" for m in fc["modules"].values())
-        assert "cli.py" not in fc["modules"] and "compress.py" in fc["modules"]
+        xs = P.write_x4(cfg)
+        assert set(xs["frozen_sha256"]) == {"module:x4.py", "module:protect.py", "config:x4"}
+        P.verify_x4(cfg)
+        try:
+            P.verify_x4(C.Config({**cfg, "x4": {**cfg["x4"], "smoke_passages": 99}}))
+        except P.PreregError as e:
+            assert "config:x4" in str(e)
+        else:
+            raise AssertionError("a changed X4 setting passed X4 verification")
         C.write_json(st.p("SETUP", "results", "setup_check.json"),
                      {m: {"prompts": 200, "identical": 190, "passed": False, "noise_floor_uncompressed": 0.1, "flips_usable": False}
                       for m in cfg["setup_check"]["models"]})

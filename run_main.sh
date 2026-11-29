@@ -32,15 +32,17 @@
 #   setup-check      setup-check items and their L1 compression (1 GPU task)
 #   setup-gen        setup check: each of M3, M4, M1F, M5F answers the 200 prompts twice (1 GPU task each)
 #   setup-report     identical answers per model, pass flag, noise floor
-#   x4-smoke         X4 smoke check: 20 passages x L1, L2, SC with markers protected (3 GPU tasks)
-#   x4-smoke-report  all markers kept? keep rate within 0.05?
 #   e3-prompts       E3 and X6 prompts, primary set, checksums
-#   precommit-gen    write prereg/prereg_gen.md (then commit and push it)
+#   precommit-gen    write prereg/prereg_gen.md for E3, E4, X6 (then commit and push it)
+#   x4-smoke         X4 smoke check: 20 passages x L1, L2, SC with markers protected (3 GPU tasks)
+#   x4-smoke-report  all markers kept at their own position? keep rate within 0.05?
+#   precommit-x4     write prereg/prereg_x4.md after the smoke check passes (then commit and push it)
 #   gen <EXP> [MODEL...]  answer arrays: EXP = E3, E4, X4 or X6 (default models: E3/E4/X4 M1-M4, X6 M1F M5F)
 #   gen-shard <EXP> <MODEL> <i>  re-submit one generation task (it resumes where it stopped)
 #   e4               LL compression of the SAE passage per question (GPU arrays); then e4-collect
 #   x4               protected compressions (GPU arrays); then x4-collect
 #   analyze-e3 | analyze-e4 | analyze-x4 | analyze-x6
+#   l1-tail          analysis of E2's L1 outputs: compressed windows versus the uncompressed tail (1 GPU task)
 #   status           which outputs exist
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -173,6 +175,9 @@ case "$step" in
   x4-smoke-report) ( act stats; ix x4-smoke-report ) ;;
   e3-prompts) ( act stats; ix e3-prompts ) ;;
   precommit-gen) ( act stats; ix precommit-gen ${ARGS[@]+"${ARGS[@]}"} ) ;;
+  precommit-x4) ( act stats; ix precommit-x4 ${ARGS[@]+"${ARGS[@]}"} ) ;;
+  l1-tail)  j=$(gpu_array ix_L1TAIL 0 compress l1-tail)
+            echo "submitted the L1 window analysis: job $j; report in runs/L1TAIL/report/L1_tail_report.md" ;;
   gen)      exp="${ARGS[0]:?experiment E3, E4, X4 or X6}"
             models="${ARGS[*]:1}"
             [ -n "$models" ] || { [ "$exp" = X6 ] && models="M1F M5F" || models="M1 M2 M3 M4"; }
@@ -200,5 +205,5 @@ case "$step" in
   x4-collect) ( act stats; ix x4-collect ) ;;
   analyze-e3|analyze-e4|analyze-x4|analyze-x6) ( act stats; ix "$step" ) ;;
   status)   ( act stats; ix status ) ;;
-  *) sed -n '2,47p' "$0"; exit 1 ;;
+  *) sed -n '2,46p' "$0"; exit 1 ;;
 esac

@@ -1,6 +1,6 @@
 """Second pre-commitment: answer generation and its analyses (internal plan Sections 12, 16 to 18, 21;
-decisions log). Nothing here runs before prereg/prereg_gen.md is committed, except the setup check
-and the X4 smoke check, whose results that pre-commitment records.
+decisions log). Nothing here runs before prereg/prereg_gen.md is committed, except the setup check,
+whose result that pre-commitment records.
 
   SETUP  M3, M4 and the X6 FP8 models answer 200 non-study prompts twice in different batches:
          SQuAD train paragraphs 310 to 409 of the pilot's seed-86 shuffle, two questions each (the
@@ -18,10 +18,8 @@ and the X4 smoke check, whose results that pre-commitment records.
   E4     LongLLMLingua (LL) compresses the SAE passage conditioned on the question in S and in A at
          0.5, R matched to each LL output; F2: Delta_a for LL (one test) with an exact McNemar check;
          M1 to M4 answer {S, A} x {U, LL}; Arm B accuracy change and flips are secondary.
-  X4     Mitigation (exploratory): marker words force-kept during compression for L1, L2 and SC at
-         0.5, the budget met by dropping other words; markers from the rule log (SQuAD, upper bound)
-         or from the Wu et al. lexicon (SQuAD and tweets, applied to every text); retention and
-         accuracy against the same compressor without protection.
+  X4     The mitigation (marker protection) is in x4.py and protect.py, under its own pre-commitment
+         (prereg_x4.md); this module holds the generation and analysis code it shares with E3.
   X6     Scale and precision (exploratory): M1F (8B FP8) and M5F (70B FP8) answer the E3 prompts of
          2,000 primary-set questions drawn with default_rng(86); scale = M5F against M1F, precision
          = M1 (BF16) against M1F, each on Delta_gamma and Delta_phi.
@@ -199,131 +197,6 @@ def e4_prompts(items, rendered, comp) -> list[dict]:
 
 
 # ---------------------------------------------------------------- X4 (mitigation)
-
-def rule_markers(sae: str, dia: str, rules: list[dict]) -> list[int]:
-    """Dialect word positions in replace or insert ops that a rule-log entry produced (upper bound)."""
-    st_, dt_ = sv.tokens(sae), sv.tokens(dia)
-    out = []
-    for o in sv.diff_ops(st_, dt_):
-        if o.tag in ("replace", "insert") and sv.type_op(o, st_, len(sae), rules) != "unlogged":
-            out.extend(range(o.j1, o.j2))
-    return out
-
-
-def lexicon_markers(text: str) -> list[int]:
-    from .lexicon import matches
-    out = set()
-    for s_, e, _, _ in matches(sv.tokens(text)):
-        out.update(range(s_, e))
-    return sorted(out)
-
-
-def x4_jobs(items, rendered, cfg) -> list[dict]:
-    """Protected compressions. A text whose marker list is empty is not compressed again: its
-    protected output equals the E2 output, which the analysis uses."""
-    xc = cfg["x4"]
-    out = []
-
-    def add(corpus, pos, g, text, src, prot):
-        if not prot:
-            return
-        for c in xc["compressors"]:
-            out.append({"job_id": f"{corpus}:{pos}:{g}:{c}:{xc['rate']}:{src}", "corpus": corpus, "pos": pos,
-                        "rendering": g, "compressor": c, "rho": xc["rate"], "source": src, "text": text, "protect": prot})
-
-    for p in items["passages"]:
-        dia = passage_text(items, rendered, p["pos"], "A")
-        if dia is None:
-            continue
-        if "rule" in xc["sources"]:
-            add("squad", p["pos"], "A", dia, "rule", rule_markers(p["context"], dia, rendered[f"passage:{p['pos']}:A"].get("rules") or []))
-        if "lexicon" in xc["sources"]:
-            add("squad", p["pos"], "A", dia, "lexicon", lexicon_markers(dia))
-            add("squad", p["pos"], "S", p["context"], "lexicon", lexicon_markers(p["context"]))
-    if "lexicon" in xc["sources"]:
-        for t in items["tweets"]:
-            add("tweets", t["pos"], "AAE", t["aae"], "lexicon", lexicon_markers(t["aae"]))
-            add("tweets", t["pos"], "SAE", t["sae"], "lexicon", lexicon_markers(t["sae"]))
-    return out
-
-
-def x4_text(e2: dict, x4: dict, corpus: str, pos: int, g: str, c: str, src: str) -> str | None:
-    """Protected output if the text was re-compressed, else the E2 output (nothing to protect, or the
-    SAE side under the rule source, whose SAE text has no rule-log markers)."""
-    r = x4.get(f"{corpus}:{pos}:{g}:{c}:{RHO}:{src}")
-    if r is not None:
-        return r.get("compressed")
-    return comp_text(e2, f"{corpus}:{pos}:{g}:{c}:{RHO}")
-
-
-def x4_prompts(items, rendered, e2, x4, cfg) -> list[dict]:
-    out = []
-    for q in items["questions"]:
-        for src in cfg["x4"]["sources"]:
-            for g in RENDER:
-                qt = question_text(items, rendered, q["pos"], g)
-                if qt is None:
-                    continue
-                for c in cfg["x4"]["compressors"]:
-                    key = f"squad:{q['ppos']}:{g}:{c}:{RHO}:{src}"
-                    if key not in x4:
-                        continue        # unchanged text: its answer is the E3 answer
-                    passage = x4[key].get("compressed")
-                    if passage is None:
-                        continue
-                    out.append({"pid": f"X4:{q['pos']}:{g}:{c}:{src}", "qpos": q["pos"], "ppos": q["ppos"], "rendering": g,
-                                "condition": c, "source": src, "prompt": squad_prompt(passage, qt)})
-    return out
-
-
-def smoke_jobs(items, rendered, n: int) -> list[dict]:
-    """X4 GPU smoke check: n usable AAVE passages with at least one rule-log marker, drawn with
-    default_rng(86), compressed by L1, L2 and SC with their rule-log markers protected."""
-    cands = []
-    for p in items["passages"]:
-        dia = passage_text(items, rendered, p["pos"], "A")
-        if dia is None:
-            continue
-        prot = rule_markers(p["context"], dia, rendered[f"passage:{p['pos']}:A"].get("rules") or [])
-        if prot:
-            cands.append((p["pos"], dia, prot))
-    pick = np.random.default_rng(86).choice(len(cands), size=min(n, len(cands)), replace=False)
-    out = []
-    for i in sorted(pick.tolist()):
-        pos, dia, prot = cands[i]
-        for c in ("L1", "L2", "SC"):
-            out.append({"job_id": f"squad:{pos}:A:{c}:{RHO}:smoke", "corpus": "squad", "pos": pos, "rendering": "A",
-                        "compressor": c, "rho": RHO, "source": "smoke", "text": dia, "protect": prot})
-    return out
-
-
-def smoke_report(jobs: list[dict], rows: list[dict], e2: dict) -> dict:
-    """Pass: every protected word survives in at least 95% of texts per compressor, no text fails, and
-    the mean achieved keep rate is within 0.05 of the same compressor without protection."""
-    byid = {r["job_id"]: r for r in rows}
-    out = {}
-    for c in ("L1", "L2", "SC"):
-        js = [j for j in jobs if j["compressor"] == c]
-        full, failed, kr, kr0 = 0, 0, [], []
-        for j in js:
-            r = byid.get(j["job_id"])
-            if r is None or r.get("compressed") is None:
-                failed += 1
-                continue
-            kept = sv.survived(sv.word_survival(sv.tokens(j["text"]), sv.tokens(r["compressed"])))
-            full += int(all(kept[i] for i in j["protect"] if i < len(kept)))
-            kr.append(r["achieved_keep_rate"])
-            ref = e2.get(f"squad:{j['pos']}:A:{c}:{RHO}")
-            if ref and ref.get("achieved_keep_rate") is not None:
-                kr0.append(ref["achieved_keep_rate"])
-        n = len(js)
-        diff = (float(np.mean(kr)) - float(np.mean(kr0))) if kr and kr0 else None
-        out[c] = {"texts": n, "failed": failed, "all_markers_kept": full,
-                  "keep_rate_protected": float(np.mean(kr)) if kr else None,
-                  "keep_rate_unprotected": float(np.mean(kr0)) if kr0 else None, "keep_rate_diff": diff,
-                  "passed": n > 0 and failed == 0 and full >= math.ceil(0.95 * n) and diff is not None and abs(diff) <= 0.05}
-    out["passed"] = all(out[c]["passed"] for c in ("L1", "L2", "SC"))
-    return out
 
 
 # ---------------------------------------------------------------- generations
@@ -532,64 +405,6 @@ def paired_diff(a: dict[int, float], b: dict[int, float], qmap, B, seed) -> dict
     return {"estimate": est, "ci95": S.percentile_ci(draws, 0.95), "n": len(keys)}
 
 
-def x4_analysis(items, rendered, e2, x4, e3_ans, x4_ans, qset, cfg) -> dict:
-    """Retention: Delta_s with protection minus without, paired by text; accuracy: Delta_gamma and
-    Delta_phi with protection minus without, paired by question; per source, compressor and model."""
-    from .study import pair_texts
-
-    st_ = cfg["stats"]
-    B, seed = st_["bootstrap_resamples"], st_["bootstrap_seed"]
-    res = {"retention": {}, "accuracy": {}}
-    for src in cfg["x4"]["sources"]:
-        corpora = [("squad", "S", "A")] + ([("tweets", "SAE", "AAE")] if src == "lexicon" else [])
-        for corpus, gS, gD in corpora:
-            for c in cfg["x4"]["compressors"]:
-                base, prot = {}, {}
-                for pos, sae, dia in pair_texts(items, rendered, corpus):
-                    b0 = (comp_text(e2, f"{corpus}:{pos}:{gS}:{c}:{RHO}"), comp_text(e2, f"{corpus}:{pos}:{gD}:{c}:{RHO}"))
-                    b1 = (x4_text(e2, x4, corpus, pos, gS, c, src), x4_text(e2, x4, corpus, pos, gD, c, src))
-                    if None in b0 or None in b1:
-                        continue
-                    v0, v1 = M.delta_s_text(sae, dia, *b0), M.delta_s_text(sae, dia, *b1)
-                    if v0 is not None and v1 is not None:
-                        base[pos], prot[pos] = v0, v1
-                ident = {p: p for p in base}
-                cell = paired_diff(base, prot, ident, B, seed)
-                if base:
-                    v = np.array([base[k] for k in sorted(base)])
-                    e, dr = S.bootstrap(S.mean_stat(v), len(v), B, seed)
-                    cell["delta_s_unprotected"] = {"estimate": e, "ci95": S.percentile_ci(dr, 0.95)}
-                    v = np.array([prot[k] for k in sorted(prot)])
-                    e, dr = S.bootstrap(S.mean_stat(v), len(v), B, seed)
-                    cell["delta_s_protected"] = {"estimate": e, "ci95": S.percentile_ci(dr, 0.95)}
-                kr = [r["achieved_keep_rate"] for k, r in x4.items() if r.get("source") == src and r["compressor"] == c
-                      and r.get("corpus") == corpus and r.get("achieved_keep_rate") is not None]
-                cell["keep_rate_protected_texts"] = float(np.mean(kr)) if kr else None
-                res["retention"][f"{src}|{corpus}|{c}"] = cell
-    qs = [items["questions"][i] for i in qset]
-    qmap = {q["pos"]: q["ppos"] for q in items["questions"]}
-    for m, a0 in e3_ans.items():
-        a1x = x4_ans.get(m, {})
-        for src in cfg["x4"]["sources"]:
-            a1 = dict(a0)       # unchanged texts keep their E3 answers
-            for (qp, g, cnd, s_), v in a1x.items():
-                if s_ == src:
-                    a1[(qp, g, cnd)] = v
-            for c in cfg["x4"]["compressors"]:
-                for name, fn in (("gamma", M.gap_items), ("phi", M.flip_items)):
-                    res["accuracy"][f"{name}|{src}|{m}|{c}"] = paired_diff(fn(qs, a0, "A", c), fn(qs, a1, "A", c), qmap, B, seed)
-    return res
-
-
-def x4_answer_map(ans: dict[str, str]) -> dict[tuple, str]:
-    out = {}
-    for pid, a in ans.items():
-        parts = pid.split(":")
-        if parts[0] == "X4":
-            out[(int(parts[1]), parts[2], parts[3], parts[4])] = a
-    return out
-
-
 def x6_analysis(items, answers: dict[str, dict], qset: list[int], cfg) -> dict:
     """Delta_gamma and Delta_phi per model on the X6 questions; scale = M5F - M1F, precision = M1 - M1F."""
     st_ = cfg["stats"]
@@ -617,7 +432,6 @@ def prompts_checksum(prompts: list[dict]) -> str:
 def flip_usability(setup: dict, models: list[str]) -> dict[str, bool]:
     """M1 and M2 passed the pilot's G1; the others by the setup check and its fallback."""
     return {m: (setup.get(m, {}).get("flips_usable", True) if m in setup else True) for m in models}
-
 
 
 # ================================================================ steps (run folders under runs/)
@@ -723,29 +537,6 @@ def step_setup_report(st) -> dict:
     return res
 
 
-def step_smoke_jobs(st) -> None:
-    jobs = smoke_jobs(st.items(), st.rendered(), st.cfg["x4"]["smoke_passages"])
-    for c in ("L1", "L2", "SC"):
-        write_jsonl(st.p("X4SMOKE", "compress", f"jobs_{c}.jsonl"), [j for j in jobs if j["compressor"] == c])
-    print(f"X4 smoke check: {len(jobs) // 3} passages x L1, L2, SC with rule-log markers protected")
-
-
-def step_smoke_report(st) -> dict:
-    from .study import load_compressed
-
-    jobs, rows = [], []
-    for c in ("L1", "L2", "SC"):
-        jobs += read_jsonl(st.p("X4SMOKE", "compress", f"jobs_{c}.jsonl"))
-        rows += _merge_shards(st, "X4SMOKE", c)
-    res = smoke_report(jobs, rows, load_compressed(st))
-    write_json(st.p("X4SMOKE", "results", "smoke.json"), res)
-    for c in ("L1", "L2", "SC"):
-        r = res[c]
-        print(f"[x4-smoke] {c}: all markers kept in {r['all_markers_kept']}/{r['texts']}, failed {r['failed']}, "
-              f"keep rate {r['keep_rate_protected']} vs {r['keep_rate_unprotected']}; passed={r['passed']}")
-    return res
-
-
 def step_e3_prompts(st) -> None:
     from .study import load_compressed
 
@@ -799,29 +590,6 @@ def step_e4_collect(st) -> None:
     prompts = e4_prompts(st.items(), st.rendered(), ll)
     write_jsonl(st.p("E4", "prompts.jsonl"), prompts)
     print(f"E4: {len(ll)} LL and {len(jobs)} R compressions; {len(prompts)} new prompts per model")
-
-
-def step_x4_jobs(st) -> None:
-    jobs = x4_jobs(st.items(), st.rendered(), st.cfg)
-    for c in st.cfg["x4"]["compressors"]:
-        js = [j for j in jobs if j["compressor"] == c]
-        write_jsonl(st.p("X4", "compress", f"jobs_{c}.jsonl"), js)
-        by = {}
-        for j in js:
-            by[(j["source"], j["corpus"], j["rendering"])] = by.get((j["source"], j["corpus"], j["rendering"]), 0) + 1
-        print(f"X4 {c}: {len(js)} protected compressions {dict(sorted(by.items()))}")
-
-
-def step_x4_collect(st) -> None:
-    from .study import load_compressed
-
-    x4 = {}
-    for c in st.cfg["x4"]["compressors"]:
-        for r in _merge_shards(st, "X4", c):
-            x4[r["job_id"]] = r
-    prompts = x4_prompts(st.items(), st.rendered(), load_compressed(st), x4, st.cfg)
-    write_jsonl(st.p("X4", "prompts.jsonl"), prompts)
-    print(f"X4: {len(x4)} protected compressions; {len(prompts)} prompts per model")
 
 
 def _fmt(c: dict, key="estimate") -> str:
@@ -885,28 +653,6 @@ def step_analyze_e4(st) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(L), encoding="utf-8")
     print(f"[analyze-e4] report -> {p}")
-
-
-def step_analyze_x4(st) -> None:
-    from .study import load_compressed
-
-    cfg, items, rendered = st.cfg, st.items(), st.rendered()
-    sets = read_json(st.p("E3", "sets.json"))
-    x4 = _load(st, "X4", cfg["x4"]["compressors"])
-    x4p, e3p = read_jsonl(st.p("X4", "prompts.jsonl")), read_jsonl(st.p("E3", "prompts.jsonl"))
-    e3a = {m: answer_map(answers_of(st, "E3", m, e3p), "E3") for m in cfg["generate"]["main_models"]}
-    x4a = {m: x4_answer_map(answers_of(st, "X4", m, x4p)) for m in cfg["generate"]["main_models"]}
-    res = x4_analysis(items, rendered, load_compressed(st), x4, e3a, x4a, sets["primary"], cfg)
-    write_json(st.p("X4", "results", "x4.json"), res)
-    L = ["# X4 mitigation (exploratory)", "", f"Config SHA-256: `{cfg.hash}`.", "", "## Retention: Delta_s protected minus unprotected", ""]
-    for k, c in sorted(res["retention"].items()):
-        L.append(f"- {k}: change {_fmt(c)}; unprotected {_fmt(c.get('delta_s_unprotected'))}; protected {_fmt(c.get('delta_s_protected'))}")
-    L += ["", "## Accuracy: Delta_gamma and Delta_phi protected minus unprotected (primary set)", ""]
-    L += [f"- {k}: {_fmt(c)}" for k, c in sorted(res["accuracy"].items())]
-    p = st.p("X4", "report", "X4_report.md")
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("\n".join(L), encoding="utf-8")
-    print(f"[analyze-x4] report -> {p}")
 
 
 def step_analyze_x6(st) -> None:

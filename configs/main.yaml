@@ -14,8 +14,8 @@ isolation:                  # the main study may not read any file in these loca
   forbidden: [pilot, runs/pilot_archive, runs/P0, runs/P0_smoke, runs/P0_round1, P0_annotation, P0_results]
 
 plan_sources:               # SHA-256 of the binding plan sources and the frozen annotation guide
-  internal_plan_tex: cf90a8cacd265ff791189ee4076a566a34b26b1eca612ca617c7d9f8c30b169c
-  professor_proposal_tex: 9421f8dc4b38a2a99ba60a3e5b3da735c9c7085c7172479393c3ce04bc0aef4c
+  internal_plan_tex: d4c71a229d79bda83fee7a5f458cab186e954fc0ad542a058aa6c3039954105a
+  professor_proposal_tex: 98d8f5a0891ee6f958975bcf43157401bc1cdbd0072a8081dfdc9c72c0fff270
   annotation_guide_pdf: db6115222a1976e8b3fb78726e1a2c1f016bb79dded43c5ab8d2f97626d486a0
 
 data:
@@ -163,7 +163,7 @@ x4:                         # exploratory mitigation (decisions log: X4 design)
   compressors: [L1, L2, SC]
   sources: [rule, lexicon]   # rule: rule-log markers (SQuAD only, upper bound); lexicon: Wu et al. Table 8 (SQuAD and tweets)
   shards: {L1: 16, L2: 8, SC: 16}
-  smoke_passages: 20         # GPU smoke check before the generation pre-commitment
+  smoke_passages: 20         # GPU smoke check before the X4 pre-commitment (prereg_x4.md)
 
 x6:                         # exploratory scale and precision check (decisions log)
   questions: 2000
