@@ -40,7 +40,7 @@
 #   precommit-x4     write prereg/prereg_x4.md after the smoke check passes (then commit and push it)
 #   gen <EXP> [MODEL...]  answer arrays: EXP = E3, E4, X4 or X6 (default models: E3/E4/X4 M1-M4, X6 M1F M5F)
 #   gen-shard <EXP> <MODEL> <i>  re-submit one generation task (it resumes where it stopped)
-#   e4               LL compression of the SAE passage per question (GPU arrays); then e4-collect
+#   e4               LL compression of the SAE passage per question (GPU arrays; e4-shard <i> re-runs one); then e4-collect
 #   x4               protected compressions (GPU arrays); then x4-collect
 #   analyze-e3 | analyze-e4 | analyze-x4 | analyze-x6
 #   l1-tail          analysis of E2's L1 outputs: compressed windows versus the uncompressed tail (1 GPU task)
@@ -196,6 +196,10 @@ case "$step" in
             n=$( (act stats; ix nshards --experiment E4 --compressor LL) 2>/dev/null | tail -1)
             j=$(gpu_array ix_E4_LL "0-$((n - 1))" compress compress --compressor LL --nshards "$n" --experiment E4)
             echo "submitted E4 LL: array $j ($n shards); when done: ./run_main.sh e4-collect, then ./run_main.sh gen E4" ;;
+  e4-shard) i="${ARGS[0]:?shard index}"   # re-run one E4 LL shard (for example after a node failure)
+            n=$( (act stats; ix nshards --experiment E4 --compressor LL) 2>/dev/null | tail -1)
+            j=$(gpu_array ix_E4_LL "$i" compress compress --compressor LL --nshards "$n" --experiment E4)
+            echo "submitted E4 LL shard $i: job $j" ;;
   e4-collect) ( act stats; ix e4-collect ) ;;
   x4)       ( act stats; ix x4-jobs )
             for c in L1 L2 SC; do
