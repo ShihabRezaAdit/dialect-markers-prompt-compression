@@ -4,7 +4,7 @@ One GPU per job; one model per job. Prompts are deduplicated by their text, so t
 Arm B prompt with the SAE question and no compression is served from the Arm A S-U
 generation, as the plan states.
 
-Run as a GPU job (should-have tier E3; not yet wired into run_main.sh).
+Run as GPU array tasks: ./run_main.sh gen-<experiment> (second pre-commitment).
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def _batch_invariant_on() -> str:
     return vllm.__version__
 
 
-def run(prompts: list[dict], model_id: str, cfg, batch_size: int = 512) -> list[dict]:
+def load_llm(model_id: str, cfg):
     g = cfg["generate"]
     if g.get("batch_invariant"):
         # Outputs must not depend on how prompts are grouped into batches (G1, flips).
@@ -53,42 +53,65 @@ def run(prompts: list[dict], model_id: str, cfg, batch_size: int = 512) -> list[
     from vllm import LLM, SamplingParams  # env-gen only
 
     vllm_version = _batch_invariant_on() if g.get("batch_invariant") else None
-    m = cfg["generate"]["models"][model_id]
+    m = g["models"][model_id]
     path = model_path(m["repo"], m["revision"])
     llm = LLM(model=path, dtype=g["dtype"], max_model_len=g["max_model_len"],
               tensor_parallel_size=g["tensor_parallel_size"])
     sp = SamplingParams(temperature=g["temperature"], max_tokens=g["max_tokens"], seed=g["seed"])
-    tok = llm.get_tokenizer()
+    return llm, sp, {"model": model_id, "repo": m["repo"], "revision": m["revision"], "vllm_version": vllm_version,
+                     "batch_invariant": bool(g.get("batch_invariant"))}
 
-    unique: dict[str, str] = {}
-    for p in prompts:
-        unique.setdefault(prompt_hash(p["prompt"]), p["prompt"])
-    keys = list(unique)
-    results: dict[str, dict] = {}
+
+def run(prompts: list[dict], model_id: str, cfg, out_path=None, batch_size: int | None = None,
+        reverse: bool = False, llm_bundle=None) -> list[dict]:
+    """Answer each prompt (dict with a unique `pid` and `prompt`) with one model. Identical prompt texts
+    are generated once. With `out_path`, rows are appended after every batch and prompts whose pid is
+    already in the file are skipped, so a task cut off by the time limit can simply be resubmitted.
+    `reverse` and `batch_size` change how prompts are grouped (setup check: two different batchings)."""
+    import json
+
+    llm, sp, meta = llm_bundle or load_llm(model_id, cfg)
+    tok = llm.get_tokenizer()
+    done = set()
+    if out_path is not None and out_path.exists():
+        for line in out_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                r = json.loads(line)
+                if not r.get("_meta"):
+                    done.add(r["pid"])
+    todo = [p for p in prompts if p["pid"] not in done]
+    if reverse:
+        todo = todo[::-1]
+    bs = batch_size or cfg["generate"].get("batch_size", 512)
+    rows: list[dict] = []
     t0 = time.perf_counter()
-    for i in range(0, len(keys), batch_size):
-        chunk = keys[i:i + batch_size]
-        msgs = [[{"role": "user", "content": unique[k]}] for k in chunk]
-        outs = llm.chat(msgs, sp, use_tqdm=False)
-        for k, o in zip(chunk, outs):
-            c = o.outputs[0]
-            results[k] = {"output": c.text, "finish_reason": c.finish_reason,
-                          "n_output_tokens": len(c.token_ids)}
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    for i in range(0, len(todo), bs):
+        chunk = todo[i:i + bs]
+        uniq: dict[str, str] = {}
+        for p in chunk:
+            uniq.setdefault(prompt_hash(p["prompt"]), p["prompt"])
+        keys = list(uniq)
+        outs = llm.chat([[{"role": "user", "content": uniq[k]}] for k in keys], sp, use_tqdm=False)
+        res = {k: o.outputs[0] for k, o in zip(keys, outs)}
+        batch_rows = []
+        for p in chunk:
+            k = prompt_hash(p["prompt"])
+            c = res[k]
+            batch_rows.append({**{x: p[x] for x in p if x != "prompt"}, "model": model_id, "prompt_hash": k,
+                               "output": c.text, "answer": extract_answer(c.text), "finish_reason": c.finish_reason,
+                               "length_stop": c.finish_reason == "length", "n_output_tokens": len(c.token_ids)})
+        rows += batch_rows
+        if out_path is not None:
+            with out_path.open("a", encoding="utf-8") as f:
+                for r in batch_rows:
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
     secs = time.perf_counter() - t0
-    # The rendered chat text of one prompt, to record any default system text a template adds.
-    template_probe = tok.apply_chat_template([{"role": "user", "content": "PROBE"}], tokenize=False,
-                                             add_generation_prompt=True)
-    rows = []
-    for p in prompts:
-        k = prompt_hash(p["prompt"])
-        r = results[k]
-        rows.append({**{x: p[x] for x in p if x != "prompt"}, "model": model_id, "prompt_hash": k,
-                     "output": r["output"], "answer": extract_answer(r["output"]),
-                     "finish_reason": r["finish_reason"], "length_stop": r["finish_reason"] == "length",
-                     "n_output_tokens": r["n_output_tokens"],
-                     "n_prompt_tokens": len(tok(p["prompt"], add_special_tokens=False)["input_ids"])})
-    rows.append({"_meta": True, "model": model_id, "repo": m["repo"], "revision": m["revision"],
-                 "unique_prompts": len(keys), "seconds": secs, "seconds_per_prompt": secs / max(1, len(keys)),
-                 "batch_invariant": bool(g.get("batch_invariant")), "vllm_version": vllm_version,
-                 "chat_template_probe": template_probe})
-    return rows
+    probe = tok.apply_chat_template([{"role": "user", "content": "PROBE"}], tokenize=False, add_generation_prompt=True)
+    meta_row = {"_meta": True, **meta, "prompts": len(todo), "skipped_done": len(done), "seconds": secs,
+                "batch_size": bs, "reverse": reverse, "chat_template_probe": probe}
+    if out_path is not None:
+        with out_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(meta_row, ensure_ascii=False) + "\n")
+    return rows + [meta_row]

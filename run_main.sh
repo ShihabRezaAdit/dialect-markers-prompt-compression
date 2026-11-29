@@ -27,6 +27,20 @@
 #   x5-compress      compress the rendered tweets with L1, L2, SC (GPU arrays)
 #   x5-compress-collect  merge them and build R (matched to L2)
 #   x5-analyze       rendered versus natural AAE, and the matched-feature check
+#   --- second pre-commitment (generation; RUNBOOK in README.md) ---
+#   download-gen     free-space check, the six answer models, SQuAD train (login node, internet)
+#   setup            setup-check items and their L1 compression (1 GPU task)
+#   setup-gen        setup check: each of M3, M4, M1F, M5F answers the 200 prompts twice (1 GPU task each)
+#   setup-report     identical answers per model, pass flag, noise floor
+#   x4-smoke         X4 smoke check: 20 passages x L1, L2, SC with markers protected (3 GPU tasks)
+#   x4-smoke-report  all markers kept? keep rate within 0.05?
+#   e3-prompts       E3 and X6 prompts, primary set, checksums
+#   precommit-gen    write prereg/prereg_gen.md (then commit and push it)
+#   gen <EXP> [MODEL...]  answer arrays: EXP = E3, E4, X4 or X6 (default models: E3/E4/X4 M1-M4, X6 M1F M5F)
+#   gen-shard <EXP> <MODEL> <i>  re-submit one generation task (it resumes where it stopped)
+#   e4               LL compression of the SAE passage per question (GPU arrays); then e4-collect
+#   x4               protected compressions (GPU arrays); then x4-collect
+#   analyze-e3 | analyze-e4 | analyze-x4 | analyze-x6
 #   status           which outputs exist
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -92,7 +106,7 @@ case "$step" in
             ( export HF_HUB_OFFLINE=0; act compress; ix warmup-compress ) ;;
   test)     ( act stats; ix test ) ;;
   items)    ( act gen; ix items ) ;;
-  precommit) ( act stats; ix precommit ${ARGS[@]+"${ARGS[@]}"} ) ;;   # --force re-writes it (logged changes only)
+  precommit) ( act stats; ix precommit ) ;;   # once only: prereg_main.md is frozen and never re-written
   render)   ( act stats; ix render-jobs )
             n=$(grep -E '^\s+array_tasks:' "$CFG" | awk '{print $2}')
             j=$(cpu_array ix_E1_render "$n")
@@ -138,6 +152,53 @@ case "$step" in
             echo "when all finish: ./run_main.sh x5-compress-collect" ;;
   x5-compress-collect) ( act stats; ix x5-compress-collect ) ;;
   x5-analyze) ( act stats; ix x5-analyze ) ;;
+  download-gen) ( export HF_HUB_OFFLINE=0; act gen; ix download-gen ) ;;
+  setup)    ( export HF_HUB_OFFLINE=0; act gen; ix setup-items )
+            j=$(gpu_array ix_SETUP_L1 0 compress compress --compressor L1 --nshards 1 --experiment SETUP)
+            echo "submitted setup-check L1 compression: job $j; when done: ./run_main.sh setup-collect, then ./run_main.sh setup-gen" ;;
+  setup-collect) ( act stats; ix setup-collect ) ;;
+  setup-gen) models="${ARGS[*]:-M3 M4 M1F M5F}"
+            for m in $models; do
+              j=$(gpu_array "ix_SETUP_$m" 0 gen setup-generate --model "$m")
+              echo "submitted setup check $m: job $j"
+            done
+            echo "when all finish: ./run_main.sh setup-report" ;;
+  setup-report) ( act stats; ix setup-report ) ;;
+  x4-smoke) ( act stats; ix x4-smoke-jobs )
+            for c in L1 L2 SC; do
+              j=$(gpu_array "ix_X4SMOKE_$c" 0 "$(envof $c)" compress --compressor $c --nshards 1 --experiment X4SMOKE)
+              echo "submitted X4 smoke $c: job $j"
+            done
+            echo "when all finish: ./run_main.sh x4-smoke-report" ;;
+  x4-smoke-report) ( act stats; ix x4-smoke-report ) ;;
+  e3-prompts) ( act stats; ix e3-prompts ) ;;
+  precommit-gen) ( act stats; ix precommit-gen ${ARGS[@]+"${ARGS[@]}"} ) ;;
+  gen)      exp="${ARGS[0]:?experiment E3, E4, X4 or X6}"
+            models="${ARGS[*]:1}"
+            [ -n "$models" ] || { [ "$exp" = X6 ] && models="M1F M5F" || models="M1 M2 M3 M4"; }
+            for m in $models; do
+              n=$( (act stats; ix nshards --experiment "$exp" --model "$m") 2>/dev/null | tail -1)
+              j=$(gpu_array "ix_${exp}_$m" "0-$((n - 1))" gen generate --experiment "$exp" --model "$m" --nshards "$n")
+              echo "submitted $exp $m: array $j ($n shards)"
+            done ;;
+  gen-shard) exp="${ARGS[0]:?experiment}"; m="${ARGS[1]:?model}"; i="${ARGS[2]:?shard index}"
+            n=$( (act stats; ix nshards --experiment "$exp" --model "$m") 2>/dev/null | tail -1)
+            j=$(gpu_array "ix_${exp}_$m" "$i" gen generate --experiment "$exp" --model "$m" --nshards "$n")
+            echo "submitted $exp $m shard $i: job $j" ;;
+  e4)       ( act stats; ix e4-jobs )
+            n=$( (act stats; ix nshards --experiment E4 --compressor LL) 2>/dev/null | tail -1)
+            j=$(gpu_array ix_E4_LL "0-$((n - 1))" compress compress --compressor LL --nshards "$n" --experiment E4)
+            echo "submitted E4 LL: array $j ($n shards); when done: ./run_main.sh e4-collect, then ./run_main.sh gen E4" ;;
+  e4-collect) ( act stats; ix e4-collect ) ;;
+  x4)       ( act stats; ix x4-jobs )
+            for c in L1 L2 SC; do
+              n=$( (act stats; ix nshards --experiment X4 --compressor $c) 2>/dev/null | tail -1)
+              j=$(gpu_array "ix_X4_$c" "0-$((n - 1))" "$(envof $c)" compress --compressor $c --nshards "$n" --experiment X4)
+              echo "submitted X4 $c: array $j ($n shards)"
+            done
+            echo "when all finish: ./run_main.sh x4-collect, then ./run_main.sh gen X4" ;;
+  x4-collect) ( act stats; ix x4-collect ) ;;
+  analyze-e3|analyze-e4|analyze-x4|analyze-x6) ( act stats; ix "$step" ) ;;
   status)   ( act stats; ix status ) ;;
-  *) sed -n '2,31p' "$0"; exit 1 ;;
+  *) sed -n '2,47p' "$0"; exit 1 ;;
 esac

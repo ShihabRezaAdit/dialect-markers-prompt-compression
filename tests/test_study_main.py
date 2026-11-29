@@ -1,6 +1,7 @@
 """Main-study pipeline on the synthetic study: items and audit draw, the 7-day re-label rule,
 compression jobs and shards, E2 families (Holm, H1c), E5 tables, and the E1 audit columns."""
 import datetime as dt
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -130,20 +131,89 @@ def test_precommit_write_and_verify():
             raise AssertionError("pre-commitment written without a unit-test log")
         C.write_json(P.unit_tests_file(cfg), {"passed": True, "code_hash": C.code_hash()})
         P.write(cfg)
+        # baseline as git would give it at the recorded commit: the current files and configuration
+        commit = P._saved_full(cfg)["meta"]["git_commit"]
+        C.write_json(P.baseline_file(cfg), {"commit": commit, "config": {k: v for k, v in cfg.items() if not k.startswith("_")},
+                                            "modules": {p.name: C.sha256_file(p) for p in C.PKG_DIR.glob("*.py")}})
         P.verify(cfg)
         try:
             P.write(cfg)
-        except P.PreregError:
-            pass
+        except P.PreregError as e:
+            assert "never re-written" in str(e)
         else:
-            raise AssertionError("pre-commitment overwritten without --force")
+            raise AssertionError("prereg_main.md re-written")
         changed = C.Config({**cfg, "compress": {**cfg["compress"], "rates": [0.5]}})
         try:
             P.verify(changed)
         except P.PreregError as e:
-            assert "config_hash" in str(e)
+            assert "config:compress" in str(e)
         else:
             raise AssertionError("a changed configuration passed verification")
+        later = C.Config({**cfg, "plan_sources": {k: "1" * 64 for k in cfg["plan_sources"]}, "new_section": {"a": 1}})
+        P.verify(later)          # later plan text and new sections belong to prereg_gen.md
+        base = C.read_json(P.baseline_file(cfg))
+        base["modules"]["stats.py"] = "0" * 64
+        C.write_json(P.baseline_file(cfg), base)
+        try:
+            P.verify(cfg)
+        except P.PreregError as e:
+            assert "reproduce the code hash" in str(e)
+        else:
+            raise AssertionError("a baseline that does not reproduce the code hash was accepted")
+
+
+def test_frozen_check_from_git():
+    """Per-module baseline from the commit prereg_main.md records: a frozen module that differs stops the run
+    unless frozen_changes logs it; a non-frozen module (cli.py) may differ."""
+    import shutil
+    import subprocess
+
+    from idea86 import prereg as P
+
+    def git(repo, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True, capture_output=True)
+
+    with tempfile.TemporaryDirectory() as t:
+        cfg = fake_study.make(t)
+        repo = Path(t) / "repo"
+        shutil.copytree(C.PKG_DIR, repo / "src" / "idea86", ignore=shutil.ignore_patterns("__pycache__"))
+        (repo / "configs").mkdir()
+        import yaml
+        frozen_cfg = {k: v for k, v in cfg.items() if not k.startswith("_")}
+        (repo / "configs" / "main.yaml").write_text(yaml.safe_dump(frozen_cfg), encoding="utf-8")
+        stats = repo / "src" / "idea86" / "stats.py"
+        stats.write_text(stats.read_text(encoding="utf-8") + "\n# frozen version\n", encoding="utf-8")
+        cli = repo / "src" / "idea86" / "cli.py"
+        cli.write_text(cli.read_text(encoding="utf-8") + "\n# older dispatcher\n", encoding="utf-8")
+        git(repo, "init", "-q")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "frozen")
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+        base = P.baseline_from_git(repo, commit)
+        state = {"code_hash": P.combined_code_hash(base["modules"]), "config_hash": C.stable_hash(base["config"])}
+        P.path(cfg).parent.mkdir(parents=True, exist_ok=True)
+        P.path(cfg).write_text("```json\n" + json.dumps({"state": state, "meta": {"git_commit": commit}}) + "\n```\n", encoding="utf-8")
+        try:
+            P.frozen_check(cfg, repo)
+        except P.PreregError as e:
+            assert "module:stats.py" in str(e) and "cli.py" not in str(e)
+        else:
+            raise AssertionError("a changed frozen module passed")
+        assert P.baseline_file(cfg).exists()      # saved for compute nodes, re-checked on every read
+        now_sha = C.sha256_file(C.PKG_DIR / "stats.py")
+        logged = C.Config({**cfg, "frozen_changes": {"module:stats.py": {"sha256": now_sha, "decision": "decisions log row X"}}})
+        rec = P.frozen_check(logged, repo)
+        assert rec["modules"]["stats.py"]["status"] == "logged_change" and rec["logged_changes"] == ["module:stats.py"]
+        assert rec["modules"]["compress.py"]["status"] == "identical" and "cli.py" in rec["not_frozen_modules"]
+        assert rec["prereg_main_code_hash"] == state["code_hash"]
+        stale = C.Config({**logged, "frozen_changes": {**logged["frozen_changes"],
+                                                        "module:score.py": {"sha256": "1" * 64, "decision": "d"}}})
+        try:
+            P.frozen_check(stale, repo)
+        except P.PreregError as e:
+            assert "module:score.py" in str(e)
+        else:
+            raise AssertionError("a frozen_changes entry that matches no file passed")
 
 
 def test_texts_without_words_have_no_keep_rate():

@@ -7,13 +7,25 @@ MeetingBank-LLMCompressed), the pinned model revisions, the environment lock fil
 with its passing unit-test log, the hypotheses, the confirmatory families and the priorities.
 Rendering, compression and mechanism scoring verify it and refuse to start if anything differs.
 Nothing from the pilot is recorded or read here.
+
+prereg_main.md is frozen at its committed version (decisions log: prereg_main frozen). It is never
+re-written: code written after it is recorded only in prereg_gen.md. Its single code hash covers the
+whole package, so frozen_check() splits it into one SHA-256 per module, taken from the files at the
+git commit prereg_main.md records and checked to reproduce its code hash (and the configuration at
+that commit to reproduce its config hash). Every step then checks that the modules used by E1, E2,
+E5a and X5, and the configuration sections at that commit, are byte-identical; a difference stops the
+run unless configs/main.yaml lists it under frozen_changes with its decisions-log entry, which makes
+it a reported change to finished experiments.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 
-from .config import ROOT, Config, code_hash, git_commit, now, read_json, sha256_file
+from .config import (PKG_DIR, ROOT, Config, code_hash, git_commit, now, read_json, sha256_bytes, sha256_file,
+                     sha256_text, stable_hash)
 
 LOCKS = ("env-render", "env-compress", "env-sc", "env-gen", "env-stats")
 FILE = "prereg_main.md"
@@ -75,10 +87,11 @@ def _unit_tests_ok(cfg: Config) -> dict:
     return t
 
 
-def write(cfg: Config, force: bool = False) -> dict:
+def write(cfg: Config) -> dict:
     p = path(cfg)
-    if p.exists() and not force:
-        raise PreregError(f"{p} already exists; a change after the pre-commitment must be logged in the decisions log")
+    if p.exists():
+        raise PreregError(f"{p} is frozen at its committed version and is never re-written; code written after it is "
+                          "recorded in prereg_gen.md, and a change to a frozen module is logged under frozen_changes")
     state = _state(cfg)
     meta = {"written_utc": now(), "git_commit": git_commit(), "unit_tests": _unit_tests_ok(cfg)}
     body = [
@@ -120,8 +133,223 @@ def saved(cfg: Config) -> dict:
     return json.loads(m.group(1))["state"]
 
 
+def _saved_full(cfg: Config) -> dict:
+    p = path(cfg)
+    if not p.exists():
+        raise PreregError(f"{p} not found")
+    m = re.search(r"```json\n(.*?)\n```", p.read_text(encoding="utf-8"), re.S)
+    return json.loads(m.group(1))
+
+
+# State fields checked by frozen_check() instead (per module and per configuration section), or allowed to
+# change after prereg_main.md: the plan hashes (later plan text is recorded in prereg_gen.md) and the priorities.
+NOT_COMPARED = ("code_hash", "config_hash", "plan_sources_sha256", "priorities")
+
+
 def verify(cfg: Config) -> None:
     old, cur = saved(cfg), _state(cfg)
-    diffs = sorted(k for k in set(old) | set(cur) if old.get(k) != cur.get(k))
+    diffs = sorted(k for k in set(old) | set(cur) if k not in NOT_COMPARED and old.get(k) != cur.get(k))
     if diffs:
         raise PreregError(f"pre-commitment mismatch in {diffs}; refusing to run")
+    frozen_check(cfg)
+
+
+# ---------------------------------------------------------------- frozen modules and configuration
+
+# Modules at the prereg_main commit that are not frozen: the command dispatcher, the pre-commitment code
+# itself, the package markers, and generate.py (answer generation, used by no experiment that has run).
+# None of them computes an E1, E2, E5a or X5 number.
+NOT_FROZEN_MODULES = ("__init__.py", "__main__.py", "cli.py", "generate.py", "prereg.py")
+NOT_FROZEN_CONFIG = ("frozen_changes", "plan_sources", "priorities")
+PKG_REL, CFG_REL = "src/idea86", "configs/main.yaml"
+
+
+def baseline_file(cfg: Config):
+    return cfg.path("runs_dir", "setup", "frozen_baseline.json")
+
+
+def _git(repo, *args) -> bytes:
+    out = subprocess.run(["git", *args], cwd=repo, capture_output=True, timeout=60)
+    if out.returncode != 0:
+        raise PreregError(f"git {' '.join(args)} failed: {out.stderr.decode(errors='replace').strip()}")
+    return out.stdout
+
+
+def baseline_from_git(repo, commit: str) -> dict:
+    """Per-module SHA-256 of src/idea86/*.py and the parsed configs/main.yaml at `commit`."""
+    import yaml
+
+    names = [n for n in _git(repo, "ls-tree", "--name-only", f"{commit}:{PKG_REL}").decode().split("\n") if n.endswith(".py")]
+    modules = {n: sha256_bytes(_git(repo, "show", f"{commit}:{PKG_REL}/{n}")) for n in names}
+    config = yaml.safe_load(_git(repo, "show", f"{commit}:{CFG_REL}").decode("utf-8"))
+    return {"commit": commit, "modules": modules, "config": config}
+
+
+def combined_code_hash(modules: dict) -> str:
+    """The package code hash (config.code_hash) from per-module hashes."""
+    return sha256_text("".join(n + modules[n] for n in sorted(modules)))
+
+
+def _check_baseline(base: dict, state: dict, commit: str) -> None:
+    if base.get("commit") != commit:
+        raise PreregError(f"frozen baseline is for commit {base.get('commit')}, prereg_main.md records {commit}")
+    if combined_code_hash(base["modules"]) != state["code_hash"]:
+        raise PreregError("the per-module hashes do not reproduce the code hash in prereg_main.md")
+    if stable_hash(base["config"]) != state["config_hash"]:
+        raise PreregError("the configuration at the prereg_main commit does not reproduce its config hash")
+
+
+def baseline(cfg: Config, repo=ROOT) -> dict:
+    """Per-module hashes of the code prereg_main.md froze. Read from runs/setup/frozen_baseline.json if present
+    (compute nodes need no git), else derived from git and saved there; either way checked to reproduce the
+    code hash and config hash recorded in prereg_main.md, so the file needs no trust."""
+    full = _saved_full(cfg)
+    state, commit = full["state"], full["meta"]["git_commit"]
+    f = baseline_file(cfg)
+    if f.exists():
+        base = read_json(f)
+    else:
+        base = baseline_from_git(repo, commit)
+        _check_baseline(base, state, commit)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(base, indent=1, sort_keys=True, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, f)
+    _check_baseline(base, state, commit)
+    return base
+
+
+def frozen_check(cfg: Config, repo=ROOT) -> dict:
+    """Compare every frozen module and configuration section with the prereg_main commit. Returns the record
+    kept in prereg_gen.md; raises if anything differs without a frozen_changes entry."""
+    base = baseline(cfg, repo)
+    changes = cfg.get("frozen_changes") or {}
+    bad_entries = [k for k, v in changes.items() if not (isinstance(v, dict) and v.get("sha256") and str(v.get("decision", "")).strip())]
+    if bad_entries:
+        raise PreregError(f"frozen_changes entries {bad_entries} need sha256 and decision (the decisions-log entry)")
+    modules, sections, unlogged, logged = {}, {}, [], []
+
+    def judge(key: str, frozen: str, cur: str | None) -> dict:
+        rec = {"sha256": frozen}
+        if cur == frozen:
+            rec["status"] = "identical"
+        elif cur is not None and changes.get(key, {}).get("sha256") == cur:
+            rec.update(status="logged_change", now=cur, decision=changes[key]["decision"])
+            logged.append(key)
+        else:
+            rec.update(status="unlogged_change", now=cur)
+            unlogged.append(key)
+        return rec
+
+    for n, h in sorted(base["modules"].items()):
+        if n in NOT_FROZEN_MODULES:
+            continue
+        p = PKG_DIR / n
+        modules[n] = judge(f"module:{n}", h, sha256_file(p) if p.exists() else None)
+    for k, v in sorted(base["config"].items()):
+        if k in NOT_FROZEN_CONFIG:
+            continue
+        sections[k] = judge(f"config:{k}", stable_hash(v), stable_hash(cfg[k]) if k in cfg else None)
+    stale = sorted(set(changes) - set(logged))
+    if unlogged or stale:
+        raise PreregError(f"frozen by prereg_main.md (commit {base['commit'][:7]}) but changed without a frozen_changes "
+                          f"entry: {unlogged}; frozen_changes entries that do not match the current files: {stale}. "
+                          "A change to a module or setting used by E1, E2, E5a or X5 is a change to finished "
+                          "experiments: log it in the decisions log and list it under frozen_changes.")
+    return {"prereg_main_commit": base["commit"], "prereg_main_sha256": sha256_file(path(cfg)),
+            "prereg_main_code_hash": combined_code_hash(base["modules"]), "prereg_main_config_hash": stable_hash(base["config"]),
+            "modules": modules, "config_sections": sections,
+            "not_frozen_modules": sorted(n for n in base["modules"] if n in NOT_FROZEN_MODULES),
+            "not_frozen_config": sorted(k for k in base["config"] if k in NOT_FROZEN_CONFIG),
+            "logged_changes": sorted(logged)}
+
+
+def frozen_summary(rec: dict) -> str:
+    return (f"[frozen] {len(rec['modules'])} modules and {len(rec['config_sections'])} config sections match prereg_main.md "
+            f"(commit {rec['prereg_main_commit'][:7]}); logged changes: {rec['logged_changes'] or 'none'}")
+
+
+# ---------------------------------------------------------------- second pre-commitment (generation)
+
+GEN_FILE = "prereg_gen.md"
+
+
+def gen_path(cfg: Config):
+    return cfg.path("prereg_dir", GEN_FILE)
+
+
+def _gen_state(cfg: Config) -> dict:
+    runs = cfg.path("runs_dir")
+    need = {"data/revisions_gen.json": cfg.path("data_dir", "revisions_gen.json"),
+            "runs/SETUP/results/setup_check.json": runs / "SETUP" / "results" / "setup_check.json",
+            "runs/X4SMOKE/results/smoke.json": runs / "X4SMOKE" / "results" / "smoke.json",
+            "runs/E3/sets.json": runs / "E3" / "sets.json",
+            "runs/SETUP/items.json": runs / "SETUP" / "items.json"}
+    miss = [k for k, p in need.items() if not p.exists()]
+    if miss:
+        raise PreregError(f"missing before the generation pre-commitment: {miss}")
+    revs = read_json(need["data/revisions_gen.json"])
+    setup = read_json(need["runs/SETUP/results/setup_check.json"])
+    absent = [m for m in cfg["setup_check"]["models"] if setup.get(m, {}).get("missing", m not in setup)]
+    if absent:
+        raise PreregError(f"setup check not run for {absent}")
+    smoke = read_json(need["runs/X4SMOKE/results/smoke.json"])
+    if not smoke.get("passed"):
+        raise PreregError("the X4 smoke check did not pass; fix X4 before the generation pre-commitment")
+    return {
+        "study": cfg["study"],
+        "config_hash": cfg.hash,
+        "plan_sources_sha256": cfg["plan_sources"],
+        "answer_models": {m: {"repo": v["repo"], "revision": v["revision"]} for m, v in revs["models"].items()},
+        "setup_check": {m: {k: setup[m][k] for k in ("prompts", "identical", "passed", "noise_floor_uncompressed", "flips_usable")}
+                        for m in cfg["setup_check"]["models"]},
+        "setup_items_sha256": read_json(need["runs/SETUP/items.json"])["checksum"],
+        "x4_smoke": {c: smoke[c] for c in ("L1", "L2", "SC")},
+        "sets_and_prompts_sha256": read_json(need["runs/E3/sets.json"])["checksums"],
+        "generation": {k: cfg["generate"][k] for k in ("main_models", "dtype", "max_model_len", "tensor_parallel_size",
+                                                      "temperature", "max_tokens", "seed", "batch_invariant", "margins")},
+        "frozen_check": frozen_check(cfg),
+        "code_hash": code_hash(),
+    }
+
+
+def write_gen(cfg: Config, force: bool = False) -> dict:
+    p = gen_path(cfg)
+    if p.exists() and not force:
+        raise PreregError(f"{p} already exists; a change after the pre-commitment must be logged in the decisions log")
+    state = _gen_state(cfg)
+    meta = {"written_utc": now(), "git_commit": git_commit(), "unit_tests": _unit_tests_ok(cfg)}
+    body = [
+        "# Main-study pre-commitment 2 of 2: generation experiments (Idea 86)",
+        "",
+        f"Written {meta['written_utc']} at git commit `{meta['git_commit']}`, before any E3, E4, X4 or X6 answer was "
+        "generated and before any accuracy or flip analysis of main-study data. It freezes the code of E3 (with E5b), "
+        "E4, X4 and X6 and records the result of the setup check of Mistral-7B-Instruct-v0.3, Gemma-2-9B-it and the two "
+        "FP8 Llama models (200 non-study prompts twice; pass at least 196 identical; fallback as in the decisions log) "
+        "and of the X4 smoke check. The hypotheses, the H3 rule, the models, prompts and thresholds were frozen by the "
+        "plan hash in pre-commitment 1. Any change after this point is logged in the decisions log and reported.",
+        "",
+        "Pre-commitment 1 (prereg_main.md) is not re-written. code_hash below is the code at this commit. "
+        "frozen_check below records, per module and per configuration section, that the code and settings used by "
+        "E1, E2, E5a and X5 are byte-identical to the commit pre-commitment 1 records (its per-module hashes "
+        "reproduce its code hash); every step repeats this check and stops on an unlogged difference.",
+        "",
+        "```json",
+        json.dumps({"state": state, "meta": meta}, indent=1, sort_keys=True),
+        "```",
+        "",
+    ]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(body), encoding="utf-8")
+    return state
+
+
+def verify_gen(cfg: Config) -> None:
+    p = gen_path(cfg)
+    if not p.exists():
+        raise PreregError(f"{p} not found: run ./run_main.sh precommit-gen and commit it before any generation")
+    m = re.search(r"```json\n(.*?)\n```", p.read_text(encoding="utf-8"), re.S)
+    old, cur = json.loads(m.group(1))["state"], _gen_state(cfg)
+    diffs = sorted(k for k in set(old) | set(cur) if old.get(k) != cur.get(k))
+    if diffs:
+        raise PreregError(f"generation pre-commitment mismatch in {diffs}; refusing to run")

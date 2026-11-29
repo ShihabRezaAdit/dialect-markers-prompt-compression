@@ -25,7 +25,20 @@ from .isolation import _inside, check_config, forbidden_roots, install_guard
 COMMANDS = ["download", "warmup-render", "warmup-compress", "test", "items", "precommit", "render-jobs", "render",
             "render-collect", "audit-export", "audit-import", "audit-report", "compress-jobs", "compress",
             "compress-collect", "random-control", "analyze-e2", "mech-score", "mech-meetingbank", "mech-analyze",
-            "x5-render-jobs", "x5-render-collect", "x5-compress-jobs", "x5-compress-collect", "x5-analyze", "status"]
+            "x5-render-jobs", "x5-render-collect", "x5-compress-jobs", "x5-compress-collect", "x5-analyze",
+            # second pre-commitment (generation)
+            "download-gen", "setup-items", "setup-collect", "setup-generate", "setup-report", "x4-smoke-jobs",
+            "x4-smoke-report", "e3-prompts", "precommit-gen", "generate", "e4-jobs", "e4-collect", "x4-jobs",
+            "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "nshards", "status"]
+
+GEN_EXPS = ("E3", "E4", "X4", "X6")
+COMPRESS_EXPS = ("E2", "X5", "SETUP", "X4SMOKE", "E4", "X4")
+
+
+def _compress_shards(cfg, exp: str, c: str) -> int:
+    return {"E2": lambda: cfg["compress"]["shards"][c], "X5": lambda: cfg["x5"]["shards"][c],
+            "SETUP": lambda: 1, "X4SMOKE": lambda: 1, "E4": lambda: cfg["e4"]["shards"][c],
+            "X4": lambda: cfg["x4"]["shards"][c]}[exp]()
 
 
 def _cmd_test(cfg) -> None:
@@ -78,13 +91,15 @@ def main(argv=None) -> None:
     ap.add_argument("--config", default="configs/main.yaml")
     ap.add_argument("--task", type=int, help="render: array task index (default SLURM_ARRAY_TASK_ID)")
     ap.add_argument("--ntasks", type=int, help="render: number of array tasks (default from config)")
-    ap.add_argument("--compressor", choices=["L1", "L2", "SC"])
+    ap.add_argument("--compressor", choices=["L1", "L2", "SC", "LL"])
+    ap.add_argument("--model", help="generate / setup-generate: answer model id from configs/main.yaml")
     ap.add_argument("--scorer", choices=["L1", "L2", "SC"])
     ap.add_argument("--shard", type=int, help="compress / mech-score: shard index (default SLURM_ARRAY_TASK_ID)")
     ap.add_argument("--nshards", type=int, help="compress / mech-score: number of shards (default from config)")
     ap.add_argument("--sheet", choices=["e1_audit", "e1_relabel"])
-    ap.add_argument("--experiment", choices=["E1", "E2", "X5"], help="render (E1 or X5) / compress (E2 or X5); default E1 / E2")
-    ap.add_argument("--force", action="store_true", help="precommit: overwrite (must be logged)")
+    ap.add_argument("--experiment", choices=["E1", "E2", "X5", "SETUP", "X4SMOKE", "E3", "E4", "X4", "X6"],
+                    help="render: E1 or X5; compress: E2, X5, SETUP, X4SMOKE, E4, X4; generate: E3, E4, X4, X6")
+    ap.add_argument("--force", action="store_true", help="precommit-gen: overwrite before it is committed (must be logged)")
     a = ap.parse_args(argv)
     cfg = C.load(a.config)
     if cfg.get("study") != "main":
@@ -94,6 +109,17 @@ def main(argv=None) -> None:
     check_config(cfg)
     install_guard(cfg)          # from here on no file in a pilot location can be opened
 
+    from .prereg import frozen_check, frozen_summary, path as main_prereg
+    if a.command not in ("test", "nshards") and main_prereg(cfg).exists():
+        # every step: the code and settings of E1, E2, E5a and X5 are as prereg_main.md froze them
+        print(frozen_summary(frozen_check(cfg)), file=sys.stderr)
+
+    if a.command == "nshards":      # used by run_main.sh: number of array tasks for --experiment and --model/--compressor
+        if a.model:
+            print(cfg["generate"]["shards"][a.experiment][a.model])
+        else:
+            print(_compress_shards(cfg, a.experiment, a.compressor))
+        return
     if a.command == "download":
         from .data import download_main
         download_main(cfg)
@@ -120,8 +146,10 @@ def main(argv=None) -> None:
     if a.command == "items":
         E.step_items(st)
     elif a.command == "precommit":
+        if a.force:
+            ap.error("prereg_main.md is frozen and never re-written; later code is recorded in prereg_gen.md")
         from .prereg import write
-        write(cfg, force=a.force)
+        write(cfg)
         print("pre-commitment written to prereg/prereg_main.md; commit and push it before rendering")
     elif a.command == "render-jobs":
         verify(cfg)
@@ -158,11 +186,18 @@ def main(argv=None) -> None:
             ap.error("--compressor is required")
         from .compress import run_jobs
         exp = a.experiment or "E2"
-        if exp not in ("E2", "X5"):
-            ap.error("compress: --experiment E2 or X5")
-        i, n = _shard_args(a, ap, cfg["compress" if exp == "E2" else "x5"]["shards"][a.compressor])
+        if exp not in COMPRESS_EXPS:
+            ap.error(f"compress: --experiment one of {COMPRESS_EXPS}")
+        if exp in ("E4", "X4"):
+            from .prereg import verify_gen
+            verify_gen(cfg)
+        i, n = _shard_args(a, ap, _compress_shards(cfg, exp, a.compressor))
         jobs = E.shard(C.read_jsonl(st.p(exp, "compress", f"jobs_{a.compressor}.jsonl")), i, n)
-        rows = run_jobs(jobs, a.compressor, cfg)
+        if exp in ("X4SMOKE", "X4"):    # force-kept markers: protect.py wraps the frozen compress.py
+            from .protect import run_protected_jobs
+            rows = run_protected_jobs(jobs, a.compressor, cfg)
+        else:
+            rows = run_jobs(jobs, a.compressor, cfg)
         C.write_jsonl(st.p(exp, "compress", a.compressor, f"shard_{i:03d}.jsonl"), rows)
         C.write_json(st.p(exp, "provenance", f"compress_{a.compressor}_{i:03d}.json"),
                      C.provenance(cfg, "compress", {"compressor": a.compressor, "shard": i, "nshards": n, "n": len(rows)}))
@@ -203,6 +238,66 @@ def main(argv=None) -> None:
         from . import x5
         x5.analyze(st)
         print(f"[x5-analyze] report -> {st.p('X5', 'report', 'X5_report.md')}")
+    elif a.command in ("download-gen", "setup-items", "setup-collect", "setup-generate", "setup-report", "x4-smoke-jobs",
+                       "x4-smoke-report", "e3-prompts", "precommit-gen", "generate", "e4-jobs", "e4-collect", "x4-jobs",
+                       "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6"):
+        from . import gen as G
+        from .prereg import verify_gen, write_gen
+        cmd = a.command
+        if cmd in ("setup-generate", "generate") and a.model not in cfg["generate"]["models"]:
+            ap.error(f"--model one of {list(cfg['generate']['models'])}")
+        if cmd == "download-gen":
+            G.step_download_gen(st)
+        elif cmd == "setup-items":
+            verify(cfg)
+            G.step_setup_items(st)
+        elif cmd == "setup-collect":
+            G.step_setup_collect(st)
+        elif cmd == "setup-generate":
+            verify(cfg)
+            G.step_setup_generate(st, a.model)
+        elif cmd == "setup-report":
+            G.step_setup_report(st)
+        elif cmd == "x4-smoke-jobs":
+            verify(cfg)
+            G.step_smoke_jobs(st)
+        elif cmd == "x4-smoke-report":
+            G.step_smoke_report(st)
+        elif cmd == "e3-prompts":
+            verify(cfg)
+            G.step_e3_prompts(st)
+        elif cmd == "precommit-gen":
+            write_gen(cfg, force=a.force)
+            print("generation pre-commitment written to prereg/prereg_gen.md; commit and push it before any generation")
+        elif cmd == "generate":
+            exp = a.experiment
+            if exp not in GEN_EXPS:
+                ap.error(f"generate: --experiment one of {GEN_EXPS}")
+            verify_gen(cfg)
+            i, n = _shard_args(a, ap, cfg["generate"]["shards"][exp][a.model])
+            G.step_generate(st, exp, a.model, i, n)
+        elif cmd == "e4-jobs":
+            verify_gen(cfg)
+            G.step_e4_jobs(st)
+        elif cmd == "e4-collect":
+            G.step_e4_collect(st)
+        elif cmd == "x4-jobs":
+            verify_gen(cfg)
+            G.step_x4_jobs(st)
+        elif cmd == "x4-collect":
+            G.step_x4_collect(st)
+        elif cmd == "analyze-e3":
+            verify_gen(cfg)
+            G.step_analyze_e3(st)
+        elif cmd == "analyze-e4":
+            verify_gen(cfg)
+            G.step_analyze_e4(st)
+        elif cmd == "analyze-x4":
+            verify_gen(cfg)
+            G.step_analyze_x4(st)
+        elif cmd == "analyze-x6":
+            verify_gen(cfg)
+            G.step_analyze_x6(st)
     elif a.command == "status":
         _status(st)
 

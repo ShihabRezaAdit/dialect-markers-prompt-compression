@@ -29,4 +29,22 @@ labels, `audit-import --sheet e1_audit`, `compress`, `compress-collect`, `analyz
 e1_relabel`, `audit-report`. `./run_main.sh status` shows which outputs exist. Rendering, compression
 and scoring verify the pre-commitment first and refuse to start if anything differs.
 
+`prereg/prereg_main.md` is written once and never re-written. Every step (except `test`) splits its
+code hash into one SHA-256 per module, taken from the git commit it records, and checks that the
+modules and configuration sections used by E1, E2, E5a and X5 are byte-identical to that commit. A
+difference stops the run unless `frozen_changes` in `configs/main.yaml` lists it with its
+decisions-log entry; it is then reported as a change to finished experiments. The baseline is saved
+to `runs/setup/frozen_baseline.json` (so compute nodes need no git) and re-checked against
+prereg_main.md each time. Code written later is recorded only in `prereg/prereg_gen.md`.
+
+## Second pre-commitment (generation)
+
+E3 (accuracy and flips, with E5b), E4 (the realistic arm), X4 (marker protection) and X6 (scale and
+precision) are frozen by `prereg/prereg_gen.md`, written after the setup check and the X4 smoke check
+and committed before any answer is generated. Order: `download-gen`, `setup`, `setup-collect`,
+`setup-gen`, `setup-report`, `x4-smoke`, `x4-smoke-report`, `e3-prompts`, `test`, `precommit-gen`;
+then `gen E3`, `e4` / `e4-collect` / `gen E4`, `x4` / `x4-collect` / `gen X4`, `gen X6`, and the
+`analyze-*` steps. A generation task appends its answers as it goes; a task stopped by the time
+limit is re-submitted with `gen-shard` and resumes.
+
 Source texts, rendered texts and annotation sheets are never committed; they move by scp.

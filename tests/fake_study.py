@@ -43,7 +43,11 @@ def make(tmp) -> C.Config:
     for p in items["passages"]:
         ok = p["pos"] % 17 != 5
         dia = f"Paragraph {p['pos']}. " + AAE[p["pos"] % 2] + " " + AAE[(p["pos"] + 1) % 2]
-        rendered[f"passage:{p['pos']}:A"] = {"ok": ok, "text": dia if ok else None, "method": "whole" if p["pos"] % 3 else "no_coref", "rules": []}
+        rendered[f"passage:{p['pos']}:A"] = {"ok": ok, "text": dia if ok else None, "method": "whole" if p["pos"] % 3 else "no_coref",
+                                             "rules": [{"start": 0, "end_incl": len(p["context"]) - 1, "value": "", "type": "fake_rule"}]}
+    for q in items["questions"]:
+        rendered[f"question:{q['pos']}:A"] = {"ok": q["pos"] % 23 != 7, "text": q["question"].replace("is she", "she be") if q["pos"] % 23 != 7 else None,
+                                              "method": "whole", "rules": []}
     C.write_json(st.p("E1", "render", "rendered.json"), rendered)
     from idea86.compress import record
     jobs = E.build_compress_jobs(items, rendered, cfg)
@@ -99,3 +103,17 @@ def make_x5(cfg) -> None:
         C.write_jsonl(st.p("X5", "compress", c, "shard_000.jsonl"),
                       [record(j, {"compressed_prompt": fake_compress(j["text"], c, j["rho"])}, 0.0) for j in js])
     x5.step_compress_collect(st)
+
+
+def freeze(cfg) -> None:
+    """A minimal prereg_main.md for the current code and configuration, with the per-module baseline that
+    git would give at its commit (the frozen check then finds every module identical)."""
+    import json
+
+    from idea86 import prereg as P
+    base = {"commit": "fake", "config": {k: v for k, v in cfg.items() if not k.startswith("_")},
+            "modules": {p.name: C.sha256_file(p) for p in C.PKG_DIR.glob("*.py")}}
+    state = {"code_hash": C.code_hash(), "config_hash": cfg.hash}
+    P.path(cfg).parent.mkdir(parents=True, exist_ok=True)
+    P.path(cfg).write_text("```json\n" + json.dumps({"state": state, "meta": {"git_commit": "fake"}}) + "\n```\n", encoding="utf-8")
+    C.write_json(P.baseline_file(cfg), base)
