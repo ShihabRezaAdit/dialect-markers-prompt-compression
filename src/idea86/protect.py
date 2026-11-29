@@ -31,7 +31,7 @@ from .compress import LLMLinguaFamily, _path, achieved_keep_rate, make_selective
 from .survival import tokens
 
 FORCED_INFO = 1e9
-FORCED_LOSS = 1e5      # above any token loss; llmlingua drops entries equal to 10000 from its percentile
+FORCED_LOSS = 1e5      # above any token loss (capped at the dtype's largest value); llmlingua drops entries equal to 10000
 
 
 def protect_spans(text: str, protect: list[int]) -> list[tuple[int, int]]:
@@ -148,8 +148,9 @@ def install_l1_hook(PC) -> None:
     def get_estimate_threshold_base_distribution(self, ppl, ratio, condition_flag=False):
         st = getattr(self, "_idea86_l1", None)
         if st and ratio != 1.0:
-            m = st["mask"][: ppl.shape[0]]
-            ppl[: m.shape[0]][m] = FORCED_LOSS
+            m = st["mask"][: ppl.shape[0]].to(ppl.device)
+            big = FORCED_LOSS if ppl.is_floating_point() and torch.finfo(ppl.dtype).max > FORCED_LOSS else torch.finfo(ppl.dtype).max
+            ppl[: m.shape[0]][m] = big          # in half precision the largest finite value, 65504
         return orig_thr(self, ppl, ratio, condition_flag)
 
     def get_compressed_input(self, *args, **kwargs):
