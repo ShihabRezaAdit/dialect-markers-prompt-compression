@@ -352,12 +352,17 @@ def _gen_state(cfg: Config) -> dict:
     absent = [m for m in cfg["setup_check"]["models"] if setup.get(m, {}).get("missing", m not in setup)]
     if absent:
         raise PreregError(f"setup check not run for {absent}")
+    mt = cfg["generate"]["max_tokens"]
+    stale = [m for m in cfg["setup_check"]["models"] if setup[m].get("max_tokens") != mt]
+    if stale:
+        raise PreregError(f"the setup check of {stale} was not run with max_tokens = {mt}: re-run setup-gen and setup-report")
     return {
         "study": cfg["study"],
         "experiments": ["E3", "E5b", "E4", "X6"],
         "prereg_main_sha256": sha256_file(path(cfg)),
         "answer_models": {m: {"repo": v["repo"], "revision": v["revision"]} for m, v in revs["models"].items()},
-        "setup_check": {m: {k: setup[m][k] for k in ("prompts", "identical", "passed", "noise_floor_uncompressed", "flips_usable")}
+        "setup_check": {m: {k: setup[m][k] for k in ("prompts", "identical", "passed", "noise_floor_uncompressed", "flips_usable",
+                                                     "max_tokens")}
                         for m in cfg["setup_check"]["models"]},
         "setup_items_sha256": read_json(need["runs/SETUP/items.json"])["checksum"],
         "sets_and_prompts_sha256": read_json(need["runs/E3/sets.json"])["checksums"],
@@ -398,11 +403,58 @@ def write_gen(cfg: Config, force: bool = False) -> dict:
     return state
 
 
+def _json_blocks(p) -> list[dict]:
+    return [json.loads(b) for b in re.findall(r"```json\n(.*?)\n```", p.read_text(encoding="utf-8"), re.S)]
+
+
+def gen_frozen_state(cfg: Config) -> dict:
+    """prereg_gen.md's state with its addenda applied in order: each addendum replaces the top-level values
+    it lists (a logged deviation recorded before it takes effect); the original block is never edited."""
+    p = gen_path(cfg)
+    blocks = _json_blocks(p)
+    state = dict(blocks[0]["state"])
+    for b in blocks[1:]:
+        if "addendum" in b:
+            state.update(b["state_changes"])
+    return state
+
+
+def write_gen_addendum(cfg: Config, decision: str) -> dict:
+    """Append an addendum to prereg_gen.md recording every pre-committed value that now differs (the new
+    values in full), the decisions-log entry and the git commit. Refuses if nothing differs."""
+    p = gen_path(cfg)
+    if not p.exists():
+        raise PreregError(f"{p} not found")
+    if not decision.strip():
+        raise PreregError("an addendum needs --decision: the decisions-log entry it records")
+    old, cur = gen_frozen_state(cfg), _gen_state(cfg)
+    changed = {k: cur[k] for k in sorted(set(old) | set(cur))
+               if k not in GEN_NOT_COMPARED and k != "frozen_sha256" and old.get(k) != cur.get(k)}
+    if old["frozen_sha256"] != cur["frozen_sha256"]:
+        changed["frozen_sha256"] = cur["frozen_sha256"]
+    if not changed:
+        raise PreregError("nothing differs from prereg_gen.md and its addenda; no addendum written")
+    n = 1 + sum(1 for b in _json_blocks(p)[1:] if "addendum" in b)
+    diff_keys = sorted(changed) if "frozen_sha256" not in changed else sorted(
+        [k for k in changed if k != "frozen_sha256"] + [k for k in cur["frozen_sha256"] if old["frozen_sha256"].get(k) != cur["frozen_sha256"][k]])
+    rec = {"addendum": n, "written_utc": now(), "git_commit": git_commit(), "unit_tests": _unit_tests_ok(cfg),
+           "decision": decision, "changed": diff_keys, "state_changes": changed,
+           "plan_sources_sha256": cfg["plan_sources"], "code_hash": code_hash()}
+    text = ["", f"## Addendum {n}", "",
+            f"Written {rec['written_utc']} at git commit `{rec['git_commit']}`, before any run that uses the changed values. "
+            f"Decisions log: {decision} Changed: {', '.join(diff_keys)}. The pre-commitment above is unchanged; every E3, E4 "
+            "and X6 step checks the current code and settings against it with this addendum applied.", "",
+            "```json", json.dumps(rec, indent=1, sort_keys=True), "```", ""]
+    with p.open("a", encoding="utf-8") as f:
+        f.write("\n".join(text))
+    return rec
+
+
 def verify_gen(cfg: Config) -> None:
     p = gen_path(cfg)
     if not p.exists():
         raise PreregError(f"{p} not found: run ./run_main.sh precommit-gen and commit it before any generation")
-    old, cur = _read_state(p), _gen_state(cfg)
+    old, cur = gen_frozen_state(cfg), _gen_state(cfg)
     diffs = sorted(k for k in set(old) | set(cur) if k not in GEN_NOT_COMPARED and old.get(k) != cur.get(k))
     bad = compare_frozen("prereg_gen.md", "gen", old["frozen_sha256"], cur["frozen_sha256"], cfg)
     if diffs or bad:

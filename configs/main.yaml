@@ -14,7 +14,7 @@ isolation:                  # the main study may not read any file in these loca
   forbidden: [pilot, runs/pilot_archive, runs/P0, runs/P0_smoke, runs/P0_round1, P0_annotation, P0_results]
 
 plan_sources:               # SHA-256 of the binding plan sources and the frozen annotation guide
-  internal_plan_tex: f6d2ad9c2ce5ac718467233bd8538b39ac596881730f72ac0e0ed82b85ac9da7
+  internal_plan_tex: 419ff307baae11630b1e063af0d7e91b86f5c1d78e243e2ae158e729d553cca2
   professor_proposal_tex: 98d8f5a0891ee6f958975bcf43157401bc1cdbd0072a8081dfdc9c72c0fff270
   annotation_guide_pdf: db6115222a1976e8b3fb78726e1a2c1f016bb79dded43c5ab8d2f97626d486a0
 
@@ -135,7 +135,8 @@ generate:                   # internal plan Section 12; frozen in prereg/prereg_
   max_model_len: 4096
   tensor_parallel_size: 1
   temperature: 0.0
-  max_tokens: 32
+  max_tokens: 64            # 32 in prereg_gen.md; raised once (decisions log: max_tokens deviation; addendum 1)
+  length_stop_max: 0.02     # checks table: answers stopped by max_tokens at most 2% per condition, else reported per cell
   seed: 86
   batch_invariant: true     # VLLM_BATCH_INVARIANT=1 (decisions log)
   batch_size: 512

@@ -34,6 +34,7 @@
 #   setup-report     identical answers per model, pass flag, noise floor
 #   e3-prompts       E3 and X6 prompts, primary set, checksums
 #   precommit-gen    write prereg/prereg_gen.md for E3, E4, X6 (then commit and push it)
+#   addendum-gen <text>  append a logged deviation to prereg_gen.md before it takes effect (then commit it)
 #   x4-smoke         X4 smoke check: 20 passages x L1, L2, SC with markers protected (3 GPU tasks)
 #   x4-smoke-report  all markers kept at their own position? keep rate within 0.05?
 #   precommit-x4     write prereg/prereg_x4.md after the smoke check passes (then commit and push it)
@@ -176,6 +177,7 @@ case "$step" in
   e3-prompts) ( act stats; ix e3-prompts ) ;;
   precommit-gen) ( act stats; ix precommit-gen ${ARGS[@]+"${ARGS[@]}"} ) ;;
   precommit-x4) ( act stats; ix precommit-x4 ${ARGS[@]+"${ARGS[@]}"} ) ;;
+  addendum-gen) ( act stats; ix addendum-gen --decision "${ARGS[*]:?the decisions-log entry, in words}" ) ;;
   l1-tail)  j=$(gpu_array ix_L1TAIL 0 compress l1-tail)
             echo "submitted the L1 window analysis: job $j; report in runs/L1TAIL/report/L1_tail_report.md" ;;
   gen)      exp="${ARGS[0]:?experiment E3, E4, X4 or X6}"
@@ -205,5 +207,5 @@ case "$step" in
   x4-collect) ( act stats; ix x4-collect ) ;;
   analyze-e3|analyze-e4|analyze-x4|analyze-x6) ( act stats; ix "$step" ) ;;
   status)   ( act stats; ix status ) ;;
-  *) sed -n '2,46p' "$0"; exit 1 ;;
+  *) sed -n '2,47p' "$0"; exit 1 ;;
 esac

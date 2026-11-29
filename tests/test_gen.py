@@ -192,6 +192,14 @@ def test_package_decisions_are_read_back():
         raise AssertionError("a disagreement with the package's masked units was not caught")
 
 
+def test_length_stop_cells():
+    rows = [{"rendering": "A", "condition": "L1", "length_stop": i < 3} for i in range(100)] + \
+           [{"rendering": "S", "condition": "U", "length_stop": False} for _ in range(50)] + [{"_meta": True}]
+    c = G.length_stop_cells({"M2": rows}, 0.02)
+    assert c["M2|A|L1"]["share"] == 0.03 and c["M2|A|L1"]["above_cap"] and not c["M2|S|U"]["above_cap"]
+    assert "Cells above 2%: 1 of 2" in "\n".join(G.length_stop_lines(c, 0.02))
+
+
 def test_ols_cluster_recovers_slope():
     rng = np.random.default_rng(1)
     x = rng.random(400)
@@ -219,7 +227,8 @@ def test_generation_precommitment():
                      {"models": {m: {**v, "path": "/x", "gb": 1} for m, v in cfg["generate"]["models"].items()}})
         C.write_json(st.p("SETUP", "items.json"), {"items": [], "checksum": "c"})
         C.write_json(st.p("SETUP", "results", "setup_check.json"),
-                     {m: {"prompts": 200, "identical": 200, "passed": True, "noise_floor_uncompressed": 0.0, "flips_usable": True}
+                     {m: {"prompts": 200, "identical": 200, "passed": True, "noise_floor_uncompressed": 0.0, "flips_usable": True,
+                          "max_tokens": cfg["generate"]["max_tokens"]}
                       for m in cfg["setup_check"]["models"]})
         fake_study.run_all(cfg)
         G.step_e3_prompts(st)
@@ -244,6 +253,41 @@ def test_generation_precommitment():
             raise AssertionError("a changed E4 setting passed verification")
         new_sha = C.stable_hash(e4["e4"])
         P.verify_gen(C.Config({**e4, "frozen_changes": {"gen:config:e4": {"sha256": new_sha, "decision": "row X"}}}))
+        # a logged deviation: recorded as an addendum before it takes effect
+        dev = C.Config({**cfg, "generate": {**cfg["generate"], "max_tokens": cfg["generate"]["max_tokens"] + 16}})
+        try:
+            P.verify_gen(dev)
+        except P.PreregError as e:
+            assert "max_tokens" in str(e)
+        else:
+            raise AssertionError("a changed max_tokens passed verification")
+        try:
+            P.write_gen_addendum(dev, "row Y.")
+        except P.PreregError as e:
+            assert "re-run setup-gen" in str(e)          # the setup check must be re-run with the new value first
+        else:
+            raise AssertionError("an addendum was written before the setup check was re-run")
+        C.write_json(st.p("SETUP", "results", "setup_check.json"),
+                     {m: {"prompts": 200, "identical": 199, "passed": True, "noise_floor_uncompressed": 0.0, "flips_usable": True,
+                          "max_tokens": dev["generate"]["max_tokens"]} for m in cfg["setup_check"]["models"]})
+        before = P.gen_path(cfg).read_text(encoding="utf-8")
+        rec = P.write_gen_addendum(dev, "row Y.")
+        assert rec["addendum"] == 1 and {"generation", "setup_check", "config:generate"} <= set(rec["changed"])
+        assert P.gen_path(cfg).read_text(encoding="utf-8").startswith(before)     # the original is not edited
+        P.verify_gen(dev)
+        try:
+            P.verify_gen(cfg)                                                       # the old value no longer passes
+        except P.PreregError:
+            pass
+        else:
+            raise AssertionError("the pre-deviation setting passed after the addendum")
+        try:
+            P.write_gen_addendum(dev, "row Y.")
+        except P.PreregError as e:
+            assert "nothing differs" in str(e)
+        else:
+            raise AssertionError("an empty addendum was written")
+        cfg = dev
         # third pre-commitment: X4, after its smoke check
         try:
             P.write_x4(cfg)
@@ -269,7 +313,8 @@ def test_generation_precommitment():
         else:
             raise AssertionError("a changed X4 setting passed X4 verification")
         C.write_json(st.p("SETUP", "results", "setup_check.json"),
-                     {m: {"prompts": 200, "identical": 190, "passed": False, "noise_floor_uncompressed": 0.1, "flips_usable": False}
+                     {m: {"prompts": 200, "identical": 190, "passed": False, "noise_floor_uncompressed": 0.1, "flips_usable": False,
+                          "max_tokens": cfg["generate"]["max_tokens"]}
                       for m in cfg["setup_check"]["models"]})
         try:
             P.verify_gen(cfg)

@@ -132,6 +132,7 @@ def setup_result(run1: list[dict], run2: list[dict], cfg) -> dict:
     ident = int(sum(same))
     noise = 1 - (sum(u) / len(u)) if u else None
     return {"prompts": len(keys), "identical": ident, "min_identical": sc["min_identical"],
+            "max_tokens": cfg["generate"]["max_tokens"],
             "passed": len(keys) == 200 and ident >= sc["min_identical"],
             "noise_floor_uncompressed": noise, "noise_floor_max": sc["noise_floor_max"],
             "flips_usable": len(keys) == 200 and (ident >= sc["min_identical"] or (noise is not None and noise <= sc["noise_floor_max"]))}
@@ -201,14 +202,48 @@ def e4_prompts(items, rendered, comp) -> list[dict]:
 
 # ---------------------------------------------------------------- generations
 
-def load_answers(path_glob) -> dict[str, str]:
-    """pid -> extracted answer, from every shard file of one model and experiment."""
+def load_answers(path_glob, drop_length_stops: bool = False) -> dict[str, str]:
+    """pid -> extracted answer, from every shard file of one model and experiment; with drop_length_stops,
+    answers stopped by max_tokens are left out (secondary analysis, decisions log: max_tokens deviation)."""
     out = {}
     for f in sorted(path_glob):
         for r in read_jsonl(f):
-            if not r.get("_meta"):
+            if not r.get("_meta") and not (drop_length_stops and r.get("length_stop")):
                 out[r["pid"]] = r["answer"]
     return out
+
+
+def length_stop_cells(rows_by_model: dict[str, list[dict]], cap: float) -> dict:
+    """Share of answers stopped by max_tokens per model, rendering and condition; cells above `cap` flagged
+    (internal plan checks table: at most 2% per condition)."""
+    out = {}
+    for m, rows in rows_by_model.items():
+        n: dict = {}
+        k: dict = {}
+        for r in rows:
+            if r.get("_meta"):
+                continue
+            key = f"{m}|{r.get('rendering')}|{r.get('condition')}"
+            n[key] = n.get(key, 0) + 1
+            k[key] = k.get(key, 0) + int(bool(r.get("length_stop")))
+        for key in sorted(n):
+            out[key] = {"answers": n[key], "length_stops": k[key], "share": k[key] / n[key], "above_cap": k[key] / n[key] > cap}
+    return out
+
+
+def length_stop_lines(cells: dict, cap: float) -> list[str]:
+    above = [k for k, v in cells.items() if v["above_cap"]]
+    L = ["## Answers stopped by max_tokens", "",
+         f"Cells above {cap:.0%}: {len(above)} of {len(cells)}" + (f" ({', '.join(above)})" if above else "") + ".", "",
+         "| Model | Rendering | Condition | Answers | Length stops | Share |", "|---|---|---|---|---|---|"]
+    for key, v in cells.items():
+        m, g, c = key.split("|")
+        L.append(f"| {m} | {g} | {c} | {v['answers']} | {v['length_stops']} | {v['share']:.2%}{' (above)' if v['above_cap'] else ''} |")
+    return L + [""]
+
+
+def _gen_rows(st, exp: str, model: str) -> list[dict]:
+    return [r for f in sorted(st.p(exp, "gen", model).glob("shard_*.jsonl")) for r in read_jsonl(f)]
 
 
 def answer_map(ans: dict[str, str], exp: str) -> dict[tuple, str]:
@@ -565,7 +600,9 @@ def step_generate(st, exp: str, model: str, i: int, n: int) -> None:
     print(f"[generate] {exp} {model} shard {i}/{n}: {len(rows) - 1} new answers")
 
 
-def answers_of(st, exp: str, model: str, expected: list[dict] | None = None) -> dict[str, str]:
+def answers_of(st, exp: str, model: str, expected: list[dict] | None = None, drop_length_stops: bool = False) -> dict[str, str]:
+    if drop_length_stops:
+        return load_answers(st.p(exp, "gen", model).glob("shard_*.jsonl"), drop_length_stops=True)
     ans = load_answers(st.p(exp, "gen", model).glob("shard_*.jsonl"))
     if expected is not None:
         missing = [p["pid"] for p in expected if p["pid"] not in ans]
@@ -611,9 +648,11 @@ def step_analyze_e3(st) -> None:
     res = {"primary": e3_analysis(items, ans, sets["primary"], cfg, usable),
            "all_questions": e3_analysis(items, ans, list(range(len(items["questions"]))), cfg, usable),
            "accuracy_primary": accuracy_table(items, ans, sets["primary"]),
-           "length_stop": {m: float(np.mean([r["length_stop"] for f in st.p("E3", "gen", m).glob("shard_*.jsonl")
-                                             for r in read_jsonl(f) if not r.get("_meta")])) for m in ans},
            "setup_check": setup, "flips_usable": usable}
+    cap = cfg["generate"]["length_stop_max"]
+    res["length_stop_cells"] = length_stop_cells({m: _gen_rows(st, "E3", m) for m in ans}, cap)
+    ans_x = {m: answer_map(answers_of(st, "E3", m, drop_length_stops=True), "E3") for m in ans}
+    res["primary_excluding_length_stops"] = e3_analysis(items, ans_x, sets["primary"], cfg, usable)
     res["E5b"] = e5b_analysis(items, rendered, load_compressed(st), ans, sets["primary"], cfg)
     write_json(st.p("E3", "results", "e3.json"), res)
     pr = res["primary"]
@@ -625,6 +664,14 @@ def step_analyze_e3(st) -> None:
         name, m, comp = k.split("|")
         L.append(f"| {name} | {m} | {comp} | {_fmt(c)} | {c.get('p', float('nan')):.4f} | {c.get('holm', {}).get('reject', '')} | {c.get('equivalent', '')} | {c.get('n')} |")
     L += ["", "R (reference, outside the family):", ""] + [f"- {k}: {_fmt(c)}" for k, c in sorted(pr["reference_R"].items())]
+    px = res["primary_excluding_length_stops"]
+    L += ["", "## Primary set without answers stopped by max_tokens (secondary)", "",
+          f"F3 family: {px['family_size']} tests (Holm). H3: {px['H3']}. H4: {px['H4']}.", "",
+          "| Measure | Model | Compressor | Estimate [95% CI] | p | Holm reject | n |", "|---|---|---|---|---|---|---|"]
+    for k, c in sorted(px["cells"].items()):
+        name, m, comp = k.split("|")
+        L.append(f"| {name} | {m} | {comp} | {_fmt(c)} | {c.get('p', float('nan')):.4f} | {c.get('holm', {}).get('reject', '')} | {c.get('n')} |")
+    L += [""] + length_stop_lines(res["length_stop_cells"], cap)
     L += ["", "## E5b (H5)", "", "| Compressor | Slope | 95% CI | p | Holm reject | Supported | n |", "|---|---|---|---|---|---|---|"]
     for c, v in res["E5b"].items():
         if "slope" in v:
@@ -643,12 +690,21 @@ def step_analyze_e4(st) -> None:
     ans = {m: answer_map(answers_of(st, "E4", m, e4p), "E4") for m in cfg["generate"]["main_models"]}
     e3a = {m: answer_map(answers_of(st, "E3", m, e3p), "E3") for m in cfg["generate"]["main_models"]}
     res = e4_analysis(items, comp_b, cfg, ans, e3a)
+    cap = cfg["generate"]["length_stop_max"]
+    res["length_stop_cells"] = length_stop_cells({m: _gen_rows(st, "E4", m) for m in ans}, cap)
+    ans_x = {m: answer_map(answers_of(st, "E4", m, drop_length_stops=True), "E4") for m in ans}
+    e3a_x = {m: answer_map(answers_of(st, "E3", m, drop_length_stops=True), "E3") for m in ans}
+    res["excluding_length_stops"] = e4_analysis(items, comp_b, cfg, ans_x, e3a_x)
     write_json(st.p("E4", "results", "e4.json"), res)
     L = ["# E4 Arm B (F2)", "", f"Config SHA-256: `{cfg.hash}`.", "",
          f"Delta_a LL: {_fmt({'estimate': res['LL']['delta_a'], 'ci95': res['LL']['ci95']})}, p = {res['LL']['p']:.4f}, "
          f"equivalent: {res['LL']['equivalent']}, McNemar {res['LL']['mcnemar']}. H2: {res['H2']}.",
          f"Delta_a R (reference): {_fmt({'estimate': res['R']['delta_a'], 'ci95': res['R']['ci95']})}.", "",
          "Arm B accuracy change and flips (secondary):", ""] + [f"- {k}: {_fmt(c)}" for k, c in sorted(res["arm_b_accuracy"].items())]
+    rx = res["excluding_length_stops"]
+    L += ["", "## Arm B accuracy change and flips without answers stopped by max_tokens (secondary; Delta_a does not use answers)", ""] + \
+         [f"- {k}: {_fmt(c)}" for k, c in sorted(rx["arm_b_accuracy"].items())] + [""]
+    L += length_stop_lines(res["length_stop_cells"], cap)
     p = st.p("E4", "report", "E4_report.md")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(L), encoding="utf-8")
@@ -663,11 +719,21 @@ def step_analyze_x6(st) -> None:
     ref = cfg["x6"]["reference"]
     ans[ref] = answer_map(answers_of(st, "E3", ref, e3p), "E3")
     res = x6_analysis(items, ans, sets["x6"], cfg)
+    cap = cfg["generate"]["length_stop_max"]
+    res["length_stop_cells"] = length_stop_cells({m: _gen_rows(st, "X6", m) for m in cfg["x6"]["models"]}, cap)
+    ans_x = {m: answer_map(answers_of(st, "X6", m, drop_length_stops=True), "E3") for m in cfg["x6"]["models"]}
+    ans_x[ref] = answer_map(answers_of(st, "E3", ref, drop_length_stops=True), "E3")
+    res["excluding_length_stops"] = x6_analysis(items, ans_x, sets["x6"], cfg)
     write_json(st.p("X6", "results", "x6.json"), res)
     L = ["# X6 scale and precision (exploratory)", "", f"Config SHA-256: `{cfg.hash}`. Questions: {res['questions']}.", "",
          "Scale (70B-FP8 minus 8B-FP8):", ""] + [f"- {k}: {_fmt(c)}" for k, c in sorted(res["scale"].items())]
     L += ["", "Precision (8B-BF16 minus 8B-FP8):", ""] + [f"- {k}: {_fmt(c)}" for k, c in sorted(res["precision"].items())]
     L += ["", "Per model:", ""] + [f"- {k}: {_fmt(c)}" for k, c in sorted(res["cells"].items())]
+    rx = res["excluding_length_stops"]
+    L += ["", "## Without answers stopped by max_tokens (secondary)", "", "Scale:", ""] + \
+         [f"- {k}: {_fmt(c)}" for k, c in sorted(rx["scale"].items())] + ["", "Precision:", ""] + \
+         [f"- {k}: {_fmt(c)}" for k, c in sorted(rx["precision"].items())] + [""]
+    L += length_stop_lines(res["length_stop_cells"], cap)
     p = st.p("X6", "report", "X6_report.md")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(L), encoding="utf-8")

@@ -49,6 +49,9 @@ check passes, so X4 does not hold up E3. Order: `download-gen`, `setup-check`, `
 `gen X4`. Then the `analyze-*` steps. A generation task appends its answers as it goes; a task stopped by
 the time limit is re-submitted with `gen-shard` and resumes.
 
+A change to a value `prereg_gen.md` froze is recorded first as an addendum (`addendum-gen <decisions-log entry>`),
+appended to the file and committed before any run that uses the new value; the original text is never edited.
+
 `l1-tail` is an analysis of E2's L1 outputs only (which words fall in llmlingua's compressed windows and
 which in the uncompressed tail); it writes to `runs/L1TAIL` and changes nothing in E2.
 

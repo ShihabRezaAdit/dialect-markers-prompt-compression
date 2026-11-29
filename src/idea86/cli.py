@@ -29,7 +29,7 @@ COMMANDS = ["download", "warmup-render", "warmup-compress", "test", "items", "pr
             # second pre-commitment (generation)
             "download-gen", "setup-items", "setup-collect", "setup-generate", "setup-report", "x4-smoke-jobs",
             "x4-smoke-report", "e3-prompts", "precommit-gen", "generate", "e4-jobs", "e4-collect", "x4-jobs",
-            "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "precommit-x4", "l1-tail", "nshards",
+            "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "precommit-x4", "addendum-gen", "l1-tail", "nshards",
             "status"]
 
 GEN_EXPS = ("E3", "E4", "X4", "X6")
@@ -100,6 +100,7 @@ def main(argv=None) -> None:
     ap.add_argument("--sheet", choices=["e1_audit", "e1_relabel"])
     ap.add_argument("--experiment", choices=["E1", "E2", "X5", "SETUP", "X4SMOKE", "E3", "E4", "X4", "X6"],
                     help="render: E1 or X5; compress: E2, X5, SETUP, X4SMOKE, E4, X4; generate: E3, E4, X4, X6")
+    ap.add_argument("--decision", help="addendum-gen: the decisions-log entry the addendum records")
     ap.add_argument("--force", action="store_true", help="precommit-gen / precommit-x4: overwrite before it is committed (must be logged)")
     a = ap.parse_args(argv)
     cfg = C.load(a.config)
@@ -247,10 +248,10 @@ def main(argv=None) -> None:
         step_l1_tail(st)
     elif a.command in ("download-gen", "setup-items", "setup-collect", "setup-generate", "setup-report", "x4-smoke-jobs",
                        "x4-smoke-report", "e3-prompts", "precommit-gen", "generate", "e4-jobs", "e4-collect", "x4-jobs",
-                       "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "precommit-x4"):
+                       "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "precommit-x4", "addendum-gen"):
         from . import gen as G
         from . import x4 as X4
-        from .prereg import verify_gen, verify_x4, write_gen, write_x4
+        from .prereg import verify_gen, verify_x4, write_gen, write_gen_addendum, write_x4
         cmd = a.command
         if cmd in ("setup-generate", "generate") and a.model not in cfg["generate"]["models"]:
             ap.error(f"--model one of {list(cfg['generate']['models'])}")
@@ -289,6 +290,10 @@ def main(argv=None) -> None:
             G.step_e4_jobs(st)
         elif cmd == "e4-collect":
             G.step_e4_collect(st)
+        elif cmd == "addendum-gen":
+            rec = write_gen_addendum(cfg, a.decision or "")
+            print(f"addendum {rec['addendum']} appended to prereg/prereg_gen.md (changed: {', '.join(rec['changed'])}); "
+                  "commit and push it before any run that uses the changed values")
         elif cmd == "precommit-x4":
             write_x4(cfg, force=a.force)
             print("X4 pre-commitment written to prereg/prereg_x4.md; commit and push it before any X4 run")
