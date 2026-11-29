@@ -165,6 +165,19 @@ def test_markers_at_own_position():
     assert not X4.markers_in_output("we be here and be there", [1], "we here and be there")  # only elsewhere
 
 
+def test_own_position_retention():
+    """The secondary X4 retention outcome: a dialect word kept but glued counts as kept at its own position,
+    not as a separate word; Delta_s itself is unchanged."""
+    from idea86 import metrics as M
+    sae, dia = "he is not there today", "he ain't there today"
+    comp_s, comp_d = "he is not there today", "he ain'tthere today"
+    assert M.delta_s_text(sae, dia, comp_s, comp_d) < 0                       # glued: lost as a separate word
+    assert X4.delta_s_own_position(sae, dia, comp_s, comp_d) == 0.0           # kept at its own position
+    k = X4.own_position_kept(dia, comp_d)
+    assert k == {0: True, 1: True, 2: True, 3: True}
+    assert X4.own_position_kept("we be here and be there", "we here and be there", [1]) == {1: False}
+
+
 def test_package_decisions_are_read_back():
     """L2: the package's own word labels from __compress; SC: its masked units, recomputed and checked."""
     class FakePC:

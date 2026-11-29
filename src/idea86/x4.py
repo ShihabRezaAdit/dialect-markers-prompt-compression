@@ -121,14 +121,13 @@ def smoke_jobs(items, rendered, n: int) -> list[dict]:
     return out
 
 
-def markers_in_output(text: str, protect: list[int], compressed: str) -> bool:
-    """True if every protected word's characters appear in the compressed text at the word's own position:
-    inside the stretch of the output aligned to it by the Delta_s word alignment (survival.word_survival's
-    SequenceMatcher), that is, between the output words aligned to the nearest kept words before and after
-    it, and in text order. A compressor that keeps a marker but drops the space or the piece next to it
-    (L1 '260 kms (160' -> 'kms0', SC 'become "more' -> 'becomemore') has kept the marker, although the
-    alignment no longer finds it as a separate word; a marker found only elsewhere in the output does not
-    count (decisions log: X4 smoke fix)."""
+def own_position_kept(text: str, compressed: str, indices=None) -> dict[int, bool]:
+    """For each word of `text` (or the given word indices): are its characters in the compressed text at the
+    word's own position, that is, inside the stretch of the output aligned to it by the Delta_s word
+    alignment (survival.word_survival's SequenceMatcher), between the output words aligned to the nearest
+    kept words before and after it, and in text order. A word kept but glued to a neighbouring piece
+    (L1 '260 kms (160' -> 'kms0', SC 'become "more' -> 'becomemore') counts as kept; a match elsewhere in
+    the output does not (decisions log: X4 smoke measure; own-position retention)."""
     from difflib import SequenceMatcher
 
     toks, comp = sv.tokens(text), sv.tokens(compressed)
@@ -138,22 +137,38 @@ def markers_in_output(text: str, protect: list[int], compressed: str) -> bool:
         if tag == "equal":
             for k in range(i2 - i1):
                 to_comp[i1 + k] = j1 + k
-    cursor = 0
-    for i in sorted(set(protect)):
-        if i >= len(toks):
-            continue
+    idx = range(len(toks)) if indices is None else sorted(set(i for i in indices if 0 <= i < len(toks)))
+    out, cursor = {}, 0
+    for i in idx:
         if i in to_comp:
             lo, hi = comp[to_comp[i]].start, comp[to_comp[i]].end
         else:
-            prev = [to_comp[k] for k in range(i - 1, -1, -1) if k in to_comp][:1]
-            nxt = [to_comp[k] for k in range(i + 1, len(toks)) if k in to_comp][:1]
-            lo = comp[prev[0]].end if prev else 0
-            hi = comp[nxt[0]].start if nxt else len(compressed)
+            prev = next((to_comp[k] for k in range(i - 1, -1, -1) if k in to_comp), None)
+            nxt = next((to_comp[k] for k in range(i + 1, len(toks)) if k in to_comp), None)
+            lo = comp[prev].end if prev is not None else 0
+            hi = comp[nxt].start if nxt is not None else len(compressed)
         m = re.compile(re.escape(toks[i].text), re.I).search(compressed, max(lo, cursor), hi)
-        if m is None:
-            return False
-        cursor = m.end()
-    return True
+        out[i] = m is not None
+        if m is not None:
+            cursor = m.end()
+    return out
+
+
+def markers_in_output(text: str, protect: list[int], compressed: str) -> bool:
+    """True if every protected word's characters appear at the word's own position (own_position_kept)."""
+    return all(own_position_kept(text, compressed, protect).values())
+
+
+def delta_s_own_position(sae: str, dia: str, comp_sae: str, comp_dia: str) -> float | None:
+    """Delta_s with survival read at each word's own position (own_position_kept) instead of as a separate
+    word: the secondary X4 retention outcome, so that markers kept but glued count as kept (decisions log:
+    own-position retention). Same ops and averaging as metrics.delta_s_text."""
+    st_, dt = sv.tokens(sae), sv.tokens(dia)
+    ops = sv.diff_ops(st_, dt)
+    ks, kd = own_position_kept(sae, comp_sae), own_position_kept(dia, comp_dia)
+    s_status = [sv.KEPT if ks[i] else sv.DELETED for i in range(len(st_))]
+    d_status = [sv.KEPT if kd[i] else sv.DELETED for i in range(len(dt))]
+    return sv.paired_span_delta(ops, s_status, d_status)
 
 
 def smoke_report(jobs: list[dict], rows: list[dict], e2: dict) -> dict:
@@ -195,9 +210,20 @@ def smoke_report(jobs: list[dict], rows: list[dict], e2: dict) -> dict:
     return out
 
 
+def _levels(base: dict, prot: dict, name: str, B: int, seed: int) -> dict:
+    out = {}
+    for lab, d in (("unprotected", base), ("protected", prot)):
+        if d:
+            v = np.array([d[k] for k in sorted(d)])
+            e, dr = S.bootstrap(S.mean_stat(v), len(v), B, seed)
+            out[f"{name}_{lab}"] = {"estimate": e, "ci95": S.percentile_ci(dr, 0.95)}
+    return out
+
+
 def x4_analysis(items, rendered, e2, x4, e3_ans, x4_ans, qset, cfg) -> dict:
-    """Retention: Delta_s with protection minus without, paired by text; accuracy: Delta_gamma and
-    Delta_phi with protection minus without, paired by question; per source, compressor and model."""
+    """Retention: Delta_s with protection minus without, paired by text (primary), and the same with survival
+    read at each word's own position (secondary, own_position); accuracy: Delta_gamma and Delta_phi with
+    protection minus without, paired by question; per source, compressor and model."""
     from .study import pair_texts
 
     st_ = cfg["stats"]
@@ -207,7 +233,7 @@ def x4_analysis(items, rendered, e2, x4, e3_ans, x4_ans, qset, cfg) -> dict:
         corpora = [("squad", "S", "A")] + ([("tweets", "SAE", "AAE")] if src == "lexicon" else [])
         for corpus, gS, gD in corpora:
             for c in cfg["x4"]["compressors"]:
-                base, prot = {}, {}
+                base, prot, base_o, prot_o = {}, {}, {}, {}
                 for pos, sae, dia in pair_texts(items, rendered, corpus):
                     b0 = (comp_text(e2, f"{corpus}:{pos}:{gS}:{c}:{RHO}"), comp_text(e2, f"{corpus}:{pos}:{gD}:{c}:{RHO}"))
                     b1 = (x4_text(e2, x4, corpus, pos, gS, c, src), x4_text(e2, x4, corpus, pos, gD, c, src))
@@ -216,15 +242,15 @@ def x4_analysis(items, rendered, e2, x4, e3_ans, x4_ans, qset, cfg) -> dict:
                     v0, v1 = M.delta_s_text(sae, dia, *b0), M.delta_s_text(sae, dia, *b1)
                     if v0 is not None and v1 is not None:
                         base[pos], prot[pos] = v0, v1
-                ident = {p: p for p in base}
-                cell = paired_diff(base, prot, ident, B, seed)
-                if base:
-                    v = np.array([base[k] for k in sorted(base)])
-                    e, dr = S.bootstrap(S.mean_stat(v), len(v), B, seed)
-                    cell["delta_s_unprotected"] = {"estimate": e, "ci95": S.percentile_ci(dr, 0.95)}
-                    v = np.array([prot[k] for k in sorted(prot)])
-                    e, dr = S.bootstrap(S.mean_stat(v), len(v), B, seed)
-                    cell["delta_s_protected"] = {"estimate": e, "ci95": S.percentile_ci(dr, 0.95)}
+                    o0, o1 = delta_s_own_position(sae, dia, *b0), delta_s_own_position(sae, dia, *b1)
+                    if o0 is not None and o1 is not None:
+                        base_o[pos], prot_o[pos] = o0, o1
+                cell = paired_diff(base, prot, {p: p for p in base}, B, seed)
+                cell.update(_levels(base, prot, "delta_s", B, seed))
+                # secondary: survival read at each word's own position (glued markers count as kept)
+                own = paired_diff(base_o, prot_o, {p: p for p in base_o}, B, seed)
+                own.update(_levels(base_o, prot_o, "delta_s", B, seed))
+                cell["own_position"] = own
                 kr = [r["achieved_keep_rate"] for k, r in x4.items() if r.get("source") == src and r["compressor"] == c
                       and r.get("corpus") == corpus and r.get("achieved_keep_rate") is not None]
                 cell["keep_rate_protected_texts"] = float(np.mean(kr)) if kr else None
@@ -312,9 +338,17 @@ def step_analyze_x4(st) -> None:
     x4a = {m: x4_answer_map(answers_of(st, "X4", m, x4p)) for m in cfg["generate"]["main_models"]}
     res = x4_analysis(items, rendered, load_compressed(st), x4, e3a, x4a, sets["primary"], cfg)
     write_json(st.p("X4", "results", "x4.json"), res)
-    L = ["# X4 mitigation (exploratory)", "", f"Config SHA-256: `{cfg.hash}`.", "", "## Retention: Delta_s protected minus unprotected", ""]
+    L = ["# X4 mitigation (exploratory)", "", f"Config SHA-256: `{cfg.hash}`.", "",
+         "## Retention: Delta_s protected minus unprotected", "",
+         "Delta_s (primary) counts a word as kept when it survives as a separate word; own position (secondary) "
+         "counts it as kept when its characters are at its own aligned position in the output, so a marker kept "
+         "but glued to a neighbouring piece counts as kept.", "",
+         "| Source / corpus / compressor | Delta_s change | Delta_s unprotected | Delta_s protected | Own position change | Own position unprotected | Own position protected |",
+         "|---|---|---|---|---|---|---|"]
     for k, c in sorted(res["retention"].items()):
-        L.append(f"- {k}: change {_fmt(c)}; unprotected {_fmt(c.get('delta_s_unprotected'))}; protected {_fmt(c.get('delta_s_protected'))}")
+        o = c.get("own_position", {})
+        L.append(f"| {k} | {_fmt(c)} | {_fmt(c.get('delta_s_unprotected'))} | {_fmt(c.get('delta_s_protected'))} | "
+                 f"{_fmt(o)} | {_fmt(o.get('delta_s_unprotected'))} | {_fmt(o.get('delta_s_protected'))} |")
     L += ["", "## Accuracy: Delta_gamma and Delta_phi protected minus unprotected (primary set)", ""]
     L += [f"- {k}: {_fmt(c)}" for k, c in sorted(res["accuracy"].items())]
     p = st.p("X4", "report", "X4_report.md")

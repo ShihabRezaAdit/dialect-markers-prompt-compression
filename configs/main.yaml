@@ -14,7 +14,7 @@ isolation:                  # the main study may not read any file in these loca
   forbidden: [pilot, runs/pilot_archive, runs/P0, runs/P0_smoke, runs/P0_round1, P0_annotation, P0_results]
 
 plan_sources:               # SHA-256 of the binding plan sources and the frozen annotation guide
-  internal_plan_tex: 419ff307baae11630b1e063af0d7e91b86f5c1d78e243e2ae158e729d553cca2
+  internal_plan_tex: 634fd8f57e167ce35b3ebe8163923aa44888f320b5ead2a54e35b7191c6d4713
   professor_proposal_tex: 98d8f5a0891ee6f958975bcf43157401bc1cdbd0072a8081dfdc9c72c0fff270
   annotation_guide_pdf: db6115222a1976e8b3fb78726e1a2c1f016bb79dded43c5ab8d2f97626d486a0
 
