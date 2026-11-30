@@ -42,7 +42,11 @@
 #   gen-shard <EXP> <MODEL> <i>  re-submit one generation task (it resumes where it stopped)
 #   e4               LL compression of the SAE passage per question (GPU arrays; e4-shard <i> re-runs one); then e4-collect
 #   x4               protected compressions (GPU arrays); then x4-collect
-#   analyze-e3 | analyze-e4 | analyze-x4 | analyze-x6
+#   addendum-x4 <text>  append a logged change to prereg_x4.md before it takes effect (then commit it)
+#   x4b              X4b: random non-marker words protected (GPU arrays; x4b-shard <c> <i>); then x4b-collect
+#   e6-items         ReDial vanilla pairs at the pinned revision (login node, internet)
+#   e6               E6 compression (GPU arrays; e6-shard <c> <i>); then e6-collect; gen E6
+#   analyze-e3 | analyze-e4 | analyze-x4 | analyze-x6 | analyze-e6 | analyze-x4b
 #   l1-tail          analysis of E2's L1 outputs: compressed windows versus the uncompressed tail (1 GPU task)
 #   status           which outputs exist
 set -euo pipefail
@@ -209,7 +213,23 @@ case "$step" in
             done
             echo "when all finish: ./run_main.sh x4-collect, then ./run_main.sh gen X4" ;;
   x4-collect) ( act stats; ix x4-collect ) ;;
-  analyze-e3|analyze-e4|analyze-x4|analyze-x6) ( act stats; ix "$step" ) ;;
+  addendum-x4) ( act stats; ix addendum-x4 --decision "${ARGS[*]:?the decisions-log entry, in words}" ) ;;
+  e6-items) ( export HF_HUB_OFFLINE=0; act gen; ix e6-items ) ;;
+  e6|x4b)   E=$( [ "$step" = e6 ] && echo E6 || echo X4B )
+            ( act stats; ix "$step-jobs" )
+            for c in L1 L2 SC; do
+              n=$( (act stats; ix nshards --experiment "$E" --compressor $c) 2>/dev/null | tail -1)
+              j=$(gpu_array "ix_${E}_$c" "0-$((n - 1))" "$(envof $c)" compress --compressor $c --nshards "$n" --experiment "$E")
+              echo "submitted $E $c: array $j ($n shards)"
+            done
+            echo "when all finish: ./run_main.sh $step-collect, then ./run_main.sh gen $E" ;;
+  e6-shard|x4b-shard) E=$( [ "$step" = e6-shard ] && echo E6 || echo X4B )
+            c="${ARGS[0]:?compressor}"; i="${ARGS[1]:?shard index}"
+            n=$( (act stats; ix nshards --experiment "$E" --compressor "$c") 2>/dev/null | tail -1)
+            j=$(gpu_array "ix_${E}_$c" "$i" "$(envof "$c")" compress --compressor "$c" --nshards "$n" --experiment "$E")
+            echo "submitted $E $c shard $i: job $j" ;;
+  e6-collect|x4b-collect) ( act stats; ix "$step" ) ;;
+  analyze-e3|analyze-e4|analyze-x4|analyze-x6|analyze-e6|analyze-x4b) ( act stats; ix "$step" ) ;;
   status)   ( act stats; ix status ) ;;
-  *) sed -n '2,47p' "$0"; exit 1 ;;
+  *) sed -n '2,51p' "$0"; exit 1 ;;
 esac

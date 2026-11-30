@@ -52,6 +52,10 @@ the time limit is re-submitted with `gen-shard` and resumes.
 A change to a value `prereg_gen.md` froze is recorded first as an addendum (`addendum-gen <decisions-log entry>`),
 appended to the file and committed before any run that uses the new value; the original text is never edited.
 
+E6 (ReDial) is added to `prereg_gen.md` by addendum 2 and X4b (random words protected instead of markers)
+to `prereg_x4.md` by its addendum 1, each committed before the run: `e6-items`, `addendum-gen`, then `e6`,
+`e6-collect`, `gen E6`, `analyze-e6`; `addendum-x4`, then `x4b`, `x4b-collect`, `gen X4B`, `analyze-x4b`.
+
 `l1-tail` is an analysis of E2's L1 outputs only (which words fall in llmlingua's compressed windows and
 which in the uncompressed tail); it writes to `runs/L1TAIL` and changes nothing in E2.
 

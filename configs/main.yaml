@@ -14,8 +14,8 @@ isolation:                  # the main study may not read any file in these loca
   forbidden: [pilot, runs/pilot_archive, runs/P0, runs/P0_smoke, runs/P0_round1, P0_annotation, P0_results]
 
 plan_sources:               # SHA-256 of the binding plan sources and the frozen annotation guide
-  internal_plan_tex: 7e67ef898eed3dd9d468f10565e2a7ec36c8de1edb9cd3b873f312180a36d560
-  professor_proposal_tex: 98d8f5a0891ee6f958975bcf43157401bc1cdbd0072a8081dfdc9c72c0fff270
+  internal_plan_tex: 80c5e15d6b7834b7f6d3a1df0d58a790e2f54db348839dde9222e59904898cfe
+  professor_proposal_tex: 12e21132438d7f3f469acd6a5a4218cc3c7a7a2af8ed5af53a94560c98448128
   annotation_guide_pdf: db6115222a1976e8b3fb78726e1a2c1f016bb79dded43c5ab8d2f97626d486a0
 
 data:
@@ -168,6 +168,29 @@ x4:                         # exploratory mitigation (decisions log: X4 design)
   sources: [rule, lexicon]   # rule: rule-log markers (SQuAD only, upper bound); lexicon: Wu et al. Table 8 (SQuAD and tweets)
   shards: {L1: 16, L2: 8, SC: 16}
   smoke_passages: 20         # GPU smoke check before the X4 pre-commitment (prereg_x4.md)
+
+x4b:                        # X4b matched-protection control (exploratory; decisions log; X4 addendum 1)
+  rate: 0.5
+  compressors: [L1, L2, SC]
+  seed: 86                   # non-marker words drawn with numpy default_rng([seed, passage position])
+  shards: {L1: 8, L2: 4, SC: 8}
+  gen_shards: {M1: 4, M2: 6, M3: 4, M4: 4}
+
+e6:                          # ReDial, human-written AAVE (internal plan E6; should-have 8; not confirmatory)
+  repo: fangrulin/redial
+  revision: 6f8e4b8e1880eb9b9e6be03f2464b59c505022a6
+  tasks: {math: 300, logic: 362, comprehensive: 240, algorithm: 314}   # vanilla splits, original and AAVE
+  accuracy_tasks: [math, logic]
+  logic_labels: [necessarily true, necessarily false, neither]
+  compressors: [L1, L2, SC]  # plus R matched to L2
+  rates: [0.75, 0.5, 0.33]
+  gen_rate: 0.5
+  instruction: "Think step by step. Then give your final answer between <answer> and </answer>."
+  max_tokens: 1024
+  models: [M1, M2, M3, M4]
+  k_text_offset: 900000      # seeds R: default_rng(86 + offset + pair + 1e6 * form)
+  shards: {L1: 4, L2: 2, SC: 4}
+  gen_shards: {M1: 2, M2: 4, M3: 2, M4: 2}
 
 x6:                         # exploratory scale and precision check (decisions log)
   questions: 2000

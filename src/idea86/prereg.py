@@ -319,10 +319,10 @@ GEN_FILE = "prereg_gen.md"
 X4_FILE = "prereg_x4.md"
 # Not frozen by prereg_gen.md: the dispatcher and the pre-commitment code (as for prereg_main.md), X4's own
 # modules (frozen by prereg_x4.md) and the E2 L1 window diagnostic (analysis only, decisions log).
-GEN_NOT_FROZEN_MODULES = NOT_FROZEN_MODULES[:2] + ("cli.py", "prereg.py", "x4.py", "protect.py", "l1tail.py")
-GEN_NOT_FROZEN_CONFIG = NOT_FROZEN_CONFIG + ("x4",)
-X4_MODULES = ("x4.py", "protect.py")
-X4_CONFIG = ("x4",)
+GEN_NOT_FROZEN_MODULES = NOT_FROZEN_MODULES[:2] + ("cli.py", "prereg.py", "x4.py", "x4b.py", "protect.py", "l1tail.py")
+GEN_NOT_FROZEN_CONFIG = NOT_FROZEN_CONFIG + ("x4", "x4b")
+X4_MODULES = ("x4.py", "protect.py", "x4b.py")      # x4b.py: added by X4 addendum 1 (decisions log: X4b)
+X4_CONFIG = ("x4", "x4b")
 
 
 def gen_path(cfg: Config):
@@ -366,6 +366,8 @@ def _gen_state(cfg: Config) -> dict:
                         for m in cfg["setup_check"]["models"]},
         "setup_items_sha256": read_json(need["runs/SETUP/items.json"])["checksum"],
         "sets_and_prompts_sha256": read_json(need["runs/E3/sets.json"])["checksums"],
+        # E6 (ReDial) items, recorded by addendum 2 before any E6 run (decisions log: E6)
+        "e6_items_sha256": read_json(runs / "E6" / "items.json")["checksum"] if (runs / "E6" / "items.json").exists() else None,
         "generation": {k: cfg["generate"][k] for k in ("main_models", "dtype", "max_model_len", "tensor_parallel_size",
                                                       "temperature", "max_tokens", "seed", "batch_invariant", "margins")},
         "frozen_sha256": _gen_frozen(cfg),
@@ -407,10 +409,9 @@ def _json_blocks(p) -> list[dict]:
     return [json.loads(b) for b in re.findall(r"```json\n(.*?)\n```", p.read_text(encoding="utf-8"), re.S)]
 
 
-def gen_frozen_state(cfg: Config) -> dict:
-    """prereg_gen.md's state with its addenda applied in order: each addendum replaces the top-level values
-    it lists (a logged deviation recorded before it takes effect); the original block is never edited."""
-    p = gen_path(cfg)
+def _frozen_state(p) -> dict:
+    """A pre-commitment's state with its addenda applied in order: each addendum replaces the top-level values
+    it lists (a logged change recorded before it takes effect); the original block is never edited."""
     blocks = _json_blocks(p)
     state = dict(blocks[0]["state"])
     for b in blocks[1:]:
@@ -419,15 +420,30 @@ def gen_frozen_state(cfg: Config) -> dict:
     return state
 
 
+def gen_frozen_state(cfg: Config) -> dict:
+    return _frozen_state(gen_path(cfg))
+
+
+def x4_frozen_state(cfg: Config) -> dict:
+    return _frozen_state(x4_path(cfg))
+
+
 def write_gen_addendum(cfg: Config, decision: str) -> dict:
-    """Append an addendum to prereg_gen.md recording every pre-committed value that now differs (the new
+    return _write_addendum(cfg, gen_path(cfg), gen_frozen_state, _gen_state, decision, "E3, E4, X6 and E6")
+
+
+def write_x4_addendum(cfg: Config, decision: str) -> dict:
+    return _write_addendum(cfg, x4_path(cfg), x4_frozen_state, _x4_state, decision, "X4 and X4b")
+
+
+def _write_addendum(cfg: Config, p, frozen_fn, state_fn, decision: str, exps: str) -> dict:
+    """Append an addendum to a pre-commitment, recording every pre-committed value that now differs (the new
     values in full), the decisions-log entry and the git commit. Refuses if nothing differs."""
-    p = gen_path(cfg)
     if not p.exists():
         raise PreregError(f"{p} not found")
     if not decision.strip():
         raise PreregError("an addendum needs --decision: the decisions-log entry it records")
-    old, cur = gen_frozen_state(cfg), _gen_state(cfg)
+    old, cur = frozen_fn(cfg), state_fn(cfg)
     changed = {k: cur[k] for k in sorted(set(old) | set(cur))
                if k not in GEN_NOT_COMPARED and k != "frozen_sha256" and old.get(k) != cur.get(k)}
     if old["frozen_sha256"] != cur["frozen_sha256"]:
@@ -442,19 +458,26 @@ def write_gen_addendum(cfg: Config, decision: str) -> dict:
            "plan_sources_sha256": cfg["plan_sources"], "code_hash": code_hash()}
     text = ["", f"## Addendum {n}", "",
             f"Written {rec['written_utc']} at git commit `{rec['git_commit']}`, before any run that uses the changed values. "
-            f"Decisions log: {decision} Changed: {', '.join(diff_keys)}. The pre-commitment above is unchanged; every E3, E4 "
-            "and X6 step checks the current code and settings against it with this addendum applied.", "",
+            f"Decisions log: {decision} Changed: {', '.join(diff_keys)}. The pre-commitment above is unchanged; every "
+            f"{exps} step checks the current code and settings against it with this addendum applied.", "",
             "```json", json.dumps(rec, indent=1, sort_keys=True), "```", ""]
     with p.open("a", encoding="utf-8") as f:
         f.write("\n".join(text))
     return rec
 
 
-def verify_gen(cfg: Config) -> None:
+def _require(old: dict, require, doc: str, step: str) -> None:
+    miss = [k for k in require if k not in old.get("frozen_sha256", {})]
+    if miss:
+        raise PreregError(f"{doc} does not freeze {miss} yet: write and commit the addendum ({step}) before this run")
+
+
+def verify_gen(cfg: Config, require=()) -> None:
     p = gen_path(cfg)
     if not p.exists():
         raise PreregError(f"{p} not found: run ./run_main.sh precommit-gen and commit it before any generation")
     old, cur = gen_frozen_state(cfg), _gen_state(cfg)
+    _require(old, require, "prereg_gen.md", "addendum-gen")
     diffs = sorted(k for k in set(old) | set(cur) if k not in GEN_NOT_COMPARED and old.get(k) != cur.get(k))
     bad = compare_frozen("prereg_gen.md", "gen", old["frozen_sha256"], cur["frozen_sha256"], cfg)
     if diffs or bad:
@@ -503,11 +526,12 @@ def write_x4(cfg: Config, force: bool = False) -> dict:
     return state
 
 
-def verify_x4(cfg: Config) -> None:
+def verify_x4(cfg: Config, require=()) -> None:
     p = x4_path(cfg)
     if not p.exists():
         raise PreregError(f"{p} not found: run ./run_main.sh precommit-x4 and commit it before any X4 run")
-    old, cur = _read_state(p), _x4_state(cfg)
+    old, cur = x4_frozen_state(cfg), _x4_state(cfg)
+    _require(old, require, "prereg_x4.md", "addendum-x4")
     diffs = sorted(k for k in set(old) | set(cur) if k not in GEN_NOT_COMPARED and old.get(k) != cur.get(k))
     bad = compare_frozen("prereg_x4.md", "x4", old["frozen_sha256"], cur["frozen_sha256"], cfg)
     if diffs or bad:

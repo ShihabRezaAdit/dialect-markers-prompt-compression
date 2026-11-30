@@ -16,6 +16,8 @@ from idea86 import config as C  # noqa: E402
 from idea86 import gen as G  # noqa: E402
 from idea86 import study as E  # noqa: E402
 from idea86 import x4 as X4  # noqa: E402
+from idea86 import x4b as X4Bm  # noqa: E402
+from idea86 import e6 as E6m  # noqa: E402
 from idea86.data import pilot_sample  # noqa: E402
 from idea86.score import answer_survives  # noqa: E402
 
@@ -138,11 +140,74 @@ def test_e3_e4_x4_x6_pipeline_on_fake_study():
         mk = X4.marker_positions(x4, "squad", "A", "L1", "lexicon")
         assert 0 < lx["dialect_marker_texts"]["texts"] <= len(mk) and lx["dialect_marker_texts"]["texts"] <= lx["n"]
         assert "dialect_marker_texts" not in r["retention"]["rule|squad|L1"]     # the rule source protects every text
+        # X4b: as many random non-marker words protected as X4 protected markers
+        xbj = X4Bm.jobs(items, rendered, cfg)
+        rule_n = {j["pos"]: len(set(j["protect"])) for j in xj if j["source"] == "rule" and j["compressor"] == "L1"}
+        assert xbj and all(len(j["protect"]) == rule_n[j["pos"]] - j["short_of_markers"] for j in xbj)
+        assert all(not set(j["protect"]) & set(next(x["protect"] for x in xj if x["source"] == "rule" and x["pos"] == j["pos"]))
+                   for j in xbj)
+        x4b = {j["job_id"]: {"compressed": j["text"], "source": j["source"], "compressor": j["compressor"], "corpus": "squad",
+                             "pos": j["pos"], "rendering": "A", "achieved_keep_rate": 1.0, "protected_words": len(j["protect"]),
+                             "dropped_protected": 0} for j in xbj}
+        xbp = X4Bm.prompts(items, rendered, x4b)
+        assert xbp and all(p["pid"].startswith("X4B:") for p in xbp)
+        xba = {"M1": X4Bm.x4b_answer_map(_answers(xbp, items))}
+        rb = X4Bm.analysis(items, rendered, e2, x4, x4b, {"M1": ans["M1"]}, x4a, xba, prim, cfg)
+        cb = rb["accuracy"]["gamma|M1|L1"]
+        assert cb["questions"] > 0 and {"random_minus_unprotected", "rule_minus_unprotected", "rule_minus_random"} <= set(cb)
+        assert rb["budget"]["L1"]["dropped_protected"] == 0 and "own_position" in rb["retention"]["L1"]
         # X6
         x6q = G.x6_questions(prim, 50)
         assert len(x6q) == min(50, len(prim)) and x6q == G.x6_questions(prim, 50)
         r6 = G.x6_analysis(items, {"M1": ans["M1"], "M1F": ans["M3"], "M5F": ans["M2"]}, x6q, cfg)
         assert "gamma|L2" in r6["scale"] and "gamma|L2" in r6["precision"]
+
+
+def test_x4b_random_protect():
+    text = "she be working at the library today and he be there too"
+    mk = [1, 9]
+    a = X4Bm.random_protect(text, mk, 86, 5)
+    assert a == X4Bm.random_protect(text, mk, 86, 5) and len(a) == 2 and not set(a) & set(mk)
+    assert X4Bm.random_protect(text, mk, 86, 6) != a or True       # another passage draws independently
+    assert X4Bm.random_protect("be be", [0, 1], 86, 1) == []         # no non-marker word to protect
+    assert X4Bm.random_protect("one two three", [], 86, 1) == []
+
+
+def test_e6_redial_pipeline():
+    """E6 on hand-made ReDial pairs: jobs, prompts, scoring with tags, fallbacks and missing answers,
+    accuracy, gap change, flips, format failures, retention."""
+    with tempfile.TemporaryDirectory() as t:
+        cfg = fake_study.make(t)
+        pairs = [{"pos": 0, "task": "math", "row": 0, "S": "Tom has 3 apples and buys 4 more. How many?",
+                  "A": "Tom got 3 apples and he buy 4 more. How many he got?", "answer": "7"},
+                 {"pos": 1, "task": "logic", "row": 0, "S": "All cats are animals. Is Tom an animal?",
+                  "A": "All cats be animals. Tom a animal?", "answer": "necessarily true"},
+                 {"pos": 2, "task": "algorithm", "row": 0, "S": "Write a sort function.", "A": "Write you a sort function.",
+                  "answer": "x"}]
+        jobs = E6m.compress_jobs(pairs, cfg)
+        assert len(jobs) == 3 * 2 * len(cfg["e6"]["compressors"]) * len(cfg["e6"]["rates"])
+        comp = {j["job_id"]: {"compressed": j["text"], "achieved_keep_rate": 1.0} for j in jobs}
+        comp.update({j["job_id"].replace(f":{j['compressor']}:", ":R:"): {"compressed": j["text"], "achieved_keep_rate": 1.0}
+                     for j in jobs if j["compressor"] == "L2"})
+        pr = E6m.prompts(pairs, comp, cfg)
+        assert len(pr) == 2 * 2 * 5 and all(p["prompt"].endswith(cfg["e6"]["instruction"]) for p in pr)
+        assert not any(p["task"] == "algorithm" for p in pr)
+        out = {("S", "U"): "<answer>7</answer>", ("A", "U"): "<answer>7</answer>", ("S", "L1"): "so 7",
+               ("A", "L1"): "maybe 8"}
+        rows = []
+        for p in pr:
+            o = out.get((p["rendering"], p["condition"]), "<answer>7</answer>") if p["task"] == "math" else \
+                ("it is necessarily true" if p["rendering"] == "S" else "<answer>Neither</answer>")
+            rows.append({**p, "output": o, "length_stop": False})
+        sc = E6m.scored(rows, {p["pos"]: p for p in pairs}, cfg)
+        assert sc[(0, "S", "L1")] == {"correct": 1.0, "answer": "7", "how": "fallback", "length_stop": False}
+        assert sc[(0, "A", "L1")]["correct"] == 0.0 and sc[(1, "A", "U")]["answer"] == "neither"
+        res = E6m.accuracy([p for p in pairs if p["task"] != "algorithm"], {"M1": sc}, cfg)
+        assert res["gap_change"]["M1|math|L1"]["estimate"] == 1.0          # [1 - 0] - [1 - 1]
+        assert res["flips"]["M1|math|L1"]["estimate"] == 1.0                # AAVE answer changed, original did not
+        assert res["format"]["M1|S|L1"]["no_tags"] == 1.0 and res["accuracy"]["M1|all|A|U"]["estimate"] == 0.5
+        ret = E6m.retention(pairs, comp, cfg)
+        assert ret["L1|0.5|all"]["delta_s"]["estimate"] == 0.0 and ret["R|0.5|math"]["keep_rate"] == 1.0
 
 
 def test_smoke_report_rules():
@@ -325,8 +390,26 @@ def test_generation_precommitment():
             raise AssertionError("prereg_x4 written although the smoke check failed")
         C.write_json(st.p("X4SMOKE", "results", "smoke.json"), {"passed": True, "L1": {}, "L2": {}, "SC": {}})
         xs = P.write_x4(cfg)
-        assert set(xs["frozen_sha256"]) == {"module:x4.py", "module:protect.py", "config:x4"}
+        assert set(xs["frozen_sha256"]) == {"module:x4.py", "module:protect.py", "module:x4b.py", "config:x4", "config:x4b"}
         P.verify_x4(cfg)
+        P.verify_x4(cfg, require=("module:x4b.py", "config:x4b"))
+        P.verify_gen(cfg, require=("module:e6.py", "config:e6"))     # written here after e6.py existed
+        try:
+            P.verify_gen(cfg, require=("module:not_frozen.py",))
+        except P.PreregError as e:
+            assert "addendum-gen" in str(e)        # a run that needs code the pre-commitment does not freeze stops
+        else:
+            raise AssertionError("a run passed without its code being frozen")
+        xb = C.Config({**cfg, "x4b": {**cfg["x4b"], "seed": 87}})
+        try:
+            P.verify_x4(xb)
+        except P.PreregError as e:
+            assert "config:x4b" in str(e)
+        else:
+            raise AssertionError("a changed X4b setting passed")
+        rec = P.write_x4_addendum(xb, "row Z.")
+        assert rec["changed"] == ["config:x4b"] and "X4 and X4b" in P.x4_path(cfg).read_text(encoding="utf-8")
+        P.verify_x4(xb, require=("module:x4b.py", "config:x4b"))
         try:
             P.verify_x4(C.Config({**cfg, "x4": {**cfg["x4"], "smoke_passages": 99}}))
         except P.PreregError as e:

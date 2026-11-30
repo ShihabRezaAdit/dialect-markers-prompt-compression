@@ -29,17 +29,29 @@ COMMANDS = ["download", "warmup-render", "warmup-compress", "test", "items", "pr
             # second pre-commitment (generation)
             "download-gen", "setup-items", "setup-collect", "setup-generate", "setup-report", "x4-smoke-jobs",
             "x4-smoke-report", "e3-prompts", "precommit-gen", "generate", "e4-jobs", "e4-collect", "x4-jobs",
-            "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "precommit-x4", "addendum-gen", "l1-tail", "nshards",
+            "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "precommit-x4", "addendum-gen", "addendum-x4", "e6-items", "e6-jobs", "e6-collect",
+            "analyze-e6", "x4b-jobs", "x4b-collect", "analyze-x4b", "l1-tail", "nshards",
             "status"]
 
-GEN_EXPS = ("E3", "E4", "X4", "X6")
-COMPRESS_EXPS = ("E2", "X5", "SETUP", "X4SMOKE", "E4", "X4")
+GEN_EXPS = ("E3", "E4", "X4", "X6", "E6", "X4B")
+COMPRESS_EXPS = ("E2", "X5", "SETUP", "X4SMOKE", "E4", "X4", "E6", "X4B")
+E6_FROZEN = ("module:e6.py", "config:e6")          # recorded by prereg_gen addendum 2 (decisions log: E6)
+X4B_FROZEN = ("module:x4b.py", "config:x4b")       # recorded by prereg_x4 addendum 1 (decisions log: X4b)
+
+
+def _gen_shards(cfg, exp: str, m: str) -> int:
+    if exp == "E6":
+        return cfg["e6"]["gen_shards"][m]
+    if exp == "X4B":
+        return cfg["x4b"]["gen_shards"][m]
+    return cfg["generate"]["shards"][exp][m]
 
 
 def _compress_shards(cfg, exp: str, c: str) -> int:
     return {"E2": lambda: cfg["compress"]["shards"][c], "X5": lambda: cfg["x5"]["shards"][c],
             "SETUP": lambda: 1, "X4SMOKE": lambda: 1, "E4": lambda: cfg["e4"]["shards"][c],
-            "X4": lambda: cfg["x4"]["shards"][c]}[exp]()
+            "X4": lambda: cfg["x4"]["shards"][c], "E6": lambda: cfg["e6"]["shards"][c],
+            "X4B": lambda: cfg["x4b"]["shards"][c]}[exp]()
 
 
 def _cmd_test(cfg) -> None:
@@ -98,9 +110,9 @@ def main(argv=None) -> None:
     ap.add_argument("--shard", type=int, help="compress / mech-score: shard index (default SLURM_ARRAY_TASK_ID)")
     ap.add_argument("--nshards", type=int, help="compress / mech-score: number of shards (default from config)")
     ap.add_argument("--sheet", choices=["e1_audit", "e1_relabel"])
-    ap.add_argument("--experiment", choices=["E1", "E2", "X5", "SETUP", "X4SMOKE", "E3", "E4", "X4", "X6"],
+    ap.add_argument("--experiment", choices=["E1", "E2", "X5", "SETUP", "X4SMOKE", "E3", "E4", "X4", "X6", "E6", "X4B"],
                     help="render: E1 or X5; compress: E2, X5, SETUP, X4SMOKE, E4, X4; generate: E3, E4, X4, X6")
-    ap.add_argument("--decision", help="addendum-gen: the decisions-log entry the addendum records")
+    ap.add_argument("--decision", help="addendum-gen / addendum-x4: the decisions-log entry the addendum records")
     ap.add_argument("--force", action="store_true", help="precommit-gen / precommit-x4: overwrite before it is committed (must be logged)")
     a = ap.parse_args(argv)
     cfg = C.load(a.config)
@@ -118,7 +130,7 @@ def main(argv=None) -> None:
 
     if a.command == "nshards":      # used by run_main.sh: number of array tasks for --experiment and --model/--compressor
         if a.model:
-            print(cfg["generate"]["shards"][a.experiment][a.model])
+            print(_gen_shards(cfg, a.experiment, a.model))
         else:
             print(_compress_shards(cfg, a.experiment, a.compressor))
         return
@@ -196,9 +208,15 @@ def main(argv=None) -> None:
         elif exp == "X4":
             from .prereg import verify_x4
             verify_x4(cfg)
+        elif exp == "E6":
+            from .prereg import verify_gen
+            verify_gen(cfg, require=E6_FROZEN)
+        elif exp == "X4B":
+            from .prereg import verify_x4
+            verify_x4(cfg, require=X4B_FROZEN)
         i, n = _shard_args(a, ap, _compress_shards(cfg, exp, a.compressor))
         jobs = E.shard(C.read_jsonl(st.p(exp, "compress", f"jobs_{a.compressor}.jsonl")), i, n)
-        if exp in ("X4SMOKE", "X4"):    # force-kept markers: protect.py wraps the frozen compress.py
+        if exp in ("X4SMOKE", "X4", "X4B"):    # force-kept words: protect.py wraps the frozen compress.py
             from .protect import run_protected_jobs
             rows = run_protected_jobs(jobs, a.compressor, cfg)
         else:
@@ -248,10 +266,14 @@ def main(argv=None) -> None:
         step_l1_tail(st)
     elif a.command in ("download-gen", "setup-items", "setup-collect", "setup-generate", "setup-report", "x4-smoke-jobs",
                        "x4-smoke-report", "e3-prompts", "precommit-gen", "generate", "e4-jobs", "e4-collect", "x4-jobs",
-                       "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "precommit-x4", "addendum-gen"):
+                       "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "precommit-x4", "addendum-gen",
+                       "addendum-x4", "e6-items", "e6-jobs", "e6-collect", "analyze-e6", "x4b-jobs", "x4b-collect",
+                       "analyze-x4b"):
         from . import gen as G
         from . import x4 as X4
-        from .prereg import verify_gen, verify_x4, write_gen, write_gen_addendum, write_x4
+        from . import e6 as E6
+        from . import x4b as X4B
+        from .prereg import verify_gen, verify_x4, write_gen, write_gen_addendum, write_x4, write_x4_addendum
         cmd = a.command
         if cmd in ("setup-generate", "generate") and a.model not in cfg["generate"]["models"]:
             ap.error(f"--model one of {list(cfg['generate']['models'])}")
@@ -282,9 +304,19 @@ def main(argv=None) -> None:
             exp = a.experiment
             if exp not in GEN_EXPS:
                 ap.error(f"generate: --experiment one of {GEN_EXPS}")
-            verify_x4(cfg) if exp == "X4" else verify_gen(cfg)
-            i, n = _shard_args(a, ap, cfg["generate"]["shards"][exp][a.model])
-            G.step_generate(st, exp, a.model, i, n)
+            if exp == "X4":
+                verify_x4(cfg)
+            elif exp == "X4B":
+                verify_x4(cfg, require=X4B_FROZEN)
+            elif exp == "E6":
+                verify_gen(cfg, require=E6_FROZEN)
+            else:
+                verify_gen(cfg)
+            i, n = _shard_args(a, ap, _gen_shards(cfg, exp, a.model))
+            if exp == "E6":
+                E6.step_generate(st, a.model, i, n)     # E6's own token budget
+            else:
+                G.step_generate(st, exp, a.model, i, n)
         elif cmd == "e4-jobs":
             verify_gen(cfg)
             G.step_e4_jobs(st)
@@ -294,6 +326,31 @@ def main(argv=None) -> None:
             rec = write_gen_addendum(cfg, a.decision or "")
             print(f"addendum {rec['addendum']} appended to prereg/prereg_gen.md (changed: {', '.join(rec['changed'])}); "
                   "commit and push it before any run that uses the changed values")
+        elif cmd == "addendum-x4":
+            rec = write_x4_addendum(cfg, a.decision or "")
+            print(f"addendum {rec['addendum']} appended to prereg/prereg_x4.md (changed: {', '.join(rec['changed'])}); "
+                  "commit and push it before any run that uses the changed values")
+        elif cmd == "e6-items":
+            verify(cfg)
+            E6.step_items(st)
+        elif cmd == "e6-jobs":
+            verify_gen(cfg, require=E6_FROZEN)
+            E6.step_jobs(st)
+        elif cmd == "e6-collect":
+            verify_gen(cfg, require=E6_FROZEN)
+            E6.step_collect(st)
+        elif cmd == "analyze-e6":
+            verify_gen(cfg, require=E6_FROZEN)
+            E6.step_analyze(st)
+        elif cmd == "x4b-jobs":
+            verify_x4(cfg, require=X4B_FROZEN)
+            X4B.step_jobs(st)
+        elif cmd == "x4b-collect":
+            verify_x4(cfg, require=X4B_FROZEN)
+            X4B.step_collect(st)
+        elif cmd == "analyze-x4b":
+            verify_x4(cfg, require=X4B_FROZEN)
+            X4B.step_analyze(st)
         elif cmd == "precommit-x4":
             write_x4(cfg, force=a.force)
             print("X4 pre-commitment written to prereg/prereg_x4.md; commit and push it before any X4 run")

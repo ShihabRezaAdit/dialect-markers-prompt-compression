@@ -111,7 +111,7 @@ def freeze(cfg) -> None:
     import json
 
     from idea86 import prereg as P
-    later = ("generate", "setup_check", "e4", "x4", "x6", "frozen_changes")   # sections added after prereg_main.md
+    later = ("generate", "setup_check", "e4", "x4", "x4b", "x6", "e6", "frozen_changes")   # sections added after prereg_main.md
     base = {"commit": "fake", "config": {k: v for k, v in cfg.items() if not k.startswith("_") and k not in later},
             "modules": {p.name: C.sha256_file(p) for p in C.PKG_DIR.glob("*.py")}}
     state = {"code_hash": C.code_hash(), "config_hash": C.stable_hash(base["config"])}
