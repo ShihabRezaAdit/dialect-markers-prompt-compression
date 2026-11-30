@@ -31,12 +31,14 @@ COMMANDS = ["download", "warmup-render", "warmup-compress", "test", "items", "pr
             "x4-smoke-report", "e3-prompts", "precommit-gen", "generate", "e4-jobs", "e4-collect", "x4-jobs",
             "x4-collect", "analyze-e3", "analyze-e4", "analyze-x4", "analyze-x6", "precommit-x4", "addendum-gen", "addendum-x4", "e6-items", "e6-jobs", "e6-collect",
             "analyze-e6", "x4b-jobs", "x4b-collect", "analyze-x4b", "l1-tail", "nshards",
+            "x1-render-jobs", "x1-render-collect", "x1-compress-jobs", "x1-compress-collect", "analyze-x1",
             "status"]
 
 GEN_EXPS = ("E3", "E4", "X4", "X6", "E6", "X4B")
-COMPRESS_EXPS = ("E2", "X5", "SETUP", "X4SMOKE", "E4", "X4", "E6", "X4B")
+COMPRESS_EXPS = ("E2", "X5", "SETUP", "X4SMOKE", "E4", "X4", "E6", "X4B", "X1")
 E6_FROZEN = ("module:e6.py", "config:e6")          # recorded by prereg_gen addendum 2 (decisions log: E6)
 X4B_FROZEN = ("module:x4b.py", "config:x4b")       # recorded by prereg_x4 addendum 1 (decisions log: X4b)
+X1_FROZEN = ("module:x1.py", "config:x1")          # recorded by prereg_gen addendum 3 (decisions log: X1)
 
 
 def _gen_shards(cfg, exp: str, m: str) -> int:
@@ -51,7 +53,7 @@ def _compress_shards(cfg, exp: str, c: str) -> int:
     return {"E2": lambda: cfg["compress"]["shards"][c], "X5": lambda: cfg["x5"]["shards"][c],
             "SETUP": lambda: 1, "X4SMOKE": lambda: 1, "E4": lambda: cfg["e4"]["shards"][c],
             "X4": lambda: cfg["x4"]["shards"][c], "E6": lambda: cfg["e6"]["shards"][c],
-            "X4B": lambda: cfg["x4b"]["shards"][c]}[exp]()
+            "X4B": lambda: cfg["x4b"]["shards"][c], "X1": lambda: cfg["x1"]["shards"][c]}[exp]()
 
 
 def _cmd_test(cfg) -> None:
@@ -110,8 +112,9 @@ def main(argv=None) -> None:
     ap.add_argument("--shard", type=int, help="compress / mech-score: shard index (default SLURM_ARRAY_TASK_ID)")
     ap.add_argument("--nshards", type=int, help="compress / mech-score: number of shards (default from config)")
     ap.add_argument("--sheet", choices=["e1_audit", "e1_relabel"])
-    ap.add_argument("--experiment", choices=["E1", "E2", "X5", "SETUP", "X4SMOKE", "E3", "E4", "X4", "X6", "E6", "X4B"],
-                    help="render: E1 or X5; compress: E2, X5, SETUP, X4SMOKE, E4, X4; generate: E3, E4, X4, X6")
+    ap.add_argument("--experiment", choices=["E1", "E2", "X5", "SETUP", "X4SMOKE", "E3", "E4", "X4", "X6", "E6", "X4B", "X1"],
+                    help="render: E1, X5 or X1; compress: E2, X5, SETUP, X4SMOKE, E4, X4, E6, X4B, X1; "
+                         "generate: E3, E4, X4, X6, E6, X4B")
     ap.add_argument("--decision", help="addendum-gen / addendum-x4: the decisions-log entry the addendum records")
     ap.add_argument("--force", action="store_true", help="precommit-gen / precommit-x4: overwrite before it is committed (must be logged)")
     a = ap.parse_args(argv)
@@ -174,8 +177,11 @@ def main(argv=None) -> None:
         task = a.task if a.task is not None else int(os.environ.get("SLURM_ARRAY_TASK_ID", "0"))
         ntasks = a.ntasks or cfg["render"]["array_tasks"]
         exp = a.experiment or "E1"
-        if exp not in ("E1", "X5"):
-            ap.error("render: --experiment E1 or X5")
+        if exp not in ("E1", "X5", "X1"):
+            ap.error("render: --experiment E1, X5 or X1")
+        if exp == "X1":
+            from .prereg import verify_gen
+            verify_gen(cfg, require=X1_FROZEN)
         rows = run_shard(C.read_jsonl(st.p(exp, "render", "jobs.jsonl")), task, ntasks, cfg["render"])
         C.write_jsonl(st.p(exp, "render", "shards", f"shard_{task:03d}.jsonl"), rows)
         print(f"[render] task {task}/{ntasks}: {len(rows)} texts, {sum(not r['ok'] for r in rows)} failed")
@@ -214,6 +220,9 @@ def main(argv=None) -> None:
         elif exp == "X4B":
             from .prereg import verify_x4
             verify_x4(cfg, require=X4B_FROZEN)
+        elif exp == "X1":
+            from .prereg import verify_gen
+            verify_gen(cfg, require=X1_FROZEN)
         i, n = _shard_args(a, ap, _compress_shards(cfg, exp, a.compressor))
         jobs = E.shard(C.read_jsonl(st.p(exp, "compress", f"jobs_{a.compressor}.jsonl")), i, n)
         if exp in ("X4SMOKE", "X4", "X4B"):    # force-kept words: protect.py wraps the frozen compress.py
@@ -261,6 +270,15 @@ def main(argv=None) -> None:
         from . import x5
         x5.analyze(st)
         print(f"[x5-analyze] report -> {st.p('X5', 'report', 'X5_report.md')}")
+    elif a.command in ("x1-render-jobs", "x1-render-collect", "x1-compress-jobs", "x1-compress-collect", "analyze-x1"):
+        from . import x1 as X1      # exploratory Indian English retention (decisions log: X1)
+        from .prereg import verify_gen
+        verify_gen(cfg, require=X1_FROZEN)
+        {"x1-render-jobs": X1.step_render_jobs, "x1-render-collect": X1.step_render_collect,
+         "x1-compress-jobs": X1.step_compress_jobs, "x1-compress-collect": X1.step_compress_collect,
+         "analyze-x1": X1.analyze}[a.command](st)
+        if a.command == "analyze-x1":
+            print(f"[analyze-x1] report -> {st.p('X1', 'report', 'X1_report.md')}")
     elif a.command == "l1-tail":      # analysis of E2's L1 outputs only; E2 is not changed (decisions log)
         from .l1tail import step_l1_tail
         step_l1_tail(st)

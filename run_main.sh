@@ -48,6 +48,12 @@
 #   e6               E6 compression (GPU arrays; e6-shard <c> <i>); then e6-collect; gen E6
 #   analyze-e3 | analyze-e4 | analyze-x4 | analyze-x6 | analyze-e6 | analyze-x4b
 #   l1-tail          analysis of E2's L1 outputs: compressed windows versus the uncompressed tail (1 GPU task)
+#   x1-render        X1 (exploratory): render the SQuAD validation passages into Indian English (CPU array)
+#   x1-render-gpu [nogpu]  fallback if the CPU array is held by the CPU quota: the same 32 render tasks in one job on
+#                    the GPU partition (one GPU and 32 CPUs, 16 tasks at a time; 'nogpu': no GPU requested)
+#   x1-render-collect  merge the X1 rendering shards (rendering methods, markers)
+#   x1               compress the Indian English passages with L1, L2, SC (GPU arrays; x1-shard <c> <i>)
+#   x1-compress-collect  merge them and build R (matched to L2); then analyze-x1
 #   status           which outputs exist
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -231,5 +237,27 @@ case "$step" in
   e6-collect|x4b-collect) ( act stats; ix "$step" ) ;;
   analyze-e3|analyze-e4|analyze-x4|analyze-x6|analyze-e6|analyze-x4b) ( act stats; ix "$step" ) ;;
   status)   ( act stats; ix status ) ;;
-  *) sed -n '2,51p' "$0"; exit 1 ;;
+  x1-render) ( act stats; ix x1-render-jobs )
+            n=$(awk '/^x1:/{f=1} f && /^  render_tasks:/{print $2; exit}' "$CFG")
+            j=$(cpu_array ix_X1_render "$n" --experiment X1)
+            echo "submitted X1 rendering array $j ($n tasks); when all finish: ./run_main.sh x1-render-collect" ;;
+  x1-render-gpu) ( act stats; ix x1-render-jobs )
+            n=$(awk '/^x1:/{f=1} f && /^  render_tasks:/{print $2; exit}' "$CFG")
+            g=(--gres "$GPU_GRES"); [ "${ARGS[0]:-}" = nogpu ] && g=()
+            j=$(sbatch --parsable --job-name ix_X1_render_gpu --partition "$PARTITION" ${g[@]+"${g[@]}"} --cpus-per-task 32 \
+                  --mem 128G --time 04:00:00 $(qos) --output "logs/%x_%j.out" slurm/render_multi.sbatch "$n" 16 --experiment X1)
+            echo "submitted X1 rendering as one job $j on $PARTITION ($n tasks, 16 at a time); when done: ./run_main.sh x1-render-collect" ;;
+  x1-render-collect|x1-compress-collect|analyze-x1) ( act stats; ix "$step" ) ;;
+  x1)       ( act stats; ix x1-compress-jobs )
+            for c in L1 L2 SC; do
+              n=$( (act stats; ix nshards --experiment X1 --compressor $c) 2>/dev/null | tail -1)
+              j=$(gpu_array "ix_X1_$c" "0-$((n - 1))" "$(envof $c)" compress --compressor $c --nshards "$n" --experiment X1)
+              echo "submitted X1 $c: array $j ($n shards)"
+            done
+            echo "when all finish: ./run_main.sh x1-compress-collect, then ./run_main.sh analyze-x1" ;;
+  x1-shard) c="${ARGS[0]:?compressor}"; i="${ARGS[1]:?shard index}"
+            n=$( (act stats; ix nshards --experiment X1 --compressor "$c") 2>/dev/null | tail -1)
+            j=$(gpu_array "ix_X1_$c" "$i" "$(envof "$c")" compress --compressor "$c" --nshards "$n" --experiment X1)
+            echo "submitted X1 $c shard $i: job $j" ;;
+  *) sed -n '2,57p' "$0"; exit 1 ;;
 esac

@@ -323,6 +323,24 @@ GEN_NOT_FROZEN_MODULES = NOT_FROZEN_MODULES[:2] + ("cli.py", "prereg.py", "x4.py
 GEN_NOT_FROZEN_CONFIG = NOT_FROZEN_CONFIG + ("x4", "x4b")
 X4_MODULES = ("x4.py", "protect.py", "x4b.py")      # x4b.py: added by X4 addendum 1 (decisions log: X4b)
 X4_CONFIG = ("x4", "x4b")
+# X4 and X4b depend on prereg_gen.md as it stood with its first two addenda (max_tokens; E6). The X4 check hashes
+# that part of the file only, so later generation addenda (3 on: E6 correction, X1) do not lock X4 and X4b
+# (decisions log: X4 check of prereg_gen.md; recorded in addendum 3). The hash equals the one prereg_x4.md
+# addendum 1 recorded for the whole file at that time.
+X4_GEN_ADDENDA = 2
+
+
+def gen_prefix(text: str, k: int) -> str:
+    """prereg_gen.md through its addendum k: everything before the heading of addendum k + 1."""
+    i = text.find(f"\n## Addendum {k + 1}\n")
+    return text if i < 0 else text[:i]
+
+
+def gen_prefix_sha256(cfg: Config, k: int = X4_GEN_ADDENDA) -> str:
+    import hashlib
+    data = gen_path(cfg).read_bytes()
+    i = data.find(f"\n## Addendum {k + 1}\n".encode())
+    return hashlib.sha256(data if i < 0 else data[:i]).hexdigest()
 
 
 def gen_path(cfg: Config):
@@ -502,7 +520,7 @@ def _x4_state(cfg: Config) -> dict:
         "study": cfg["study"],
         "experiments": ["X4"],
         "prereg_main_sha256": sha256_file(path(cfg)),
-        "prereg_gen_sha256": sha256_file(gen_path(cfg)),
+        "prereg_gen_sha256": gen_prefix_sha256(cfg),      # the original and addenda 1-2 only (X4_GEN_ADDENDA)
         "x4_smoke": {c: smoke[c] for c in ("L1", "L2", "SC")},
         "frozen_sha256": _frozen_items(cfg, X4_MODULES, X4_CONFIG),
         "frozen_check": frozen_check(cfg),

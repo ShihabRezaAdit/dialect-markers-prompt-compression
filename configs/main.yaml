@@ -14,8 +14,8 @@ isolation:                  # the main study may not read any file in these loca
   forbidden: [pilot, runs/pilot_archive, runs/P0, runs/P0_smoke, runs/P0_round1, P0_annotation, P0_results]
 
 plan_sources:               # SHA-256 of the binding plan sources and the frozen annotation guide
-  internal_plan_tex: 80c5e15d6b7834b7f6d3a1df0d58a790e2f54db348839dde9222e59904898cfe
-  professor_proposal_tex: 12e21132438d7f3f469acd6a5a4218cc3c7a7a2af8ed5af53a94560c98448128
+  internal_plan_tex: 7752a2db5ca84d1b303a3b13c983a1041e66d023e263ccd503d45a7087f61aa3
+  professor_proposal_tex: 2b5abb866df1f803796dc6ac34d03d6e60d3d7ca0e555f8fc775deb26c412616
   annotation_guide_pdf: db6115222a1976e8b3fb78726e1a2c1f016bb79dded43c5ab8d2f97626d486a0
 
 data:
@@ -181,7 +181,10 @@ e6:                          # ReDial, human-written AAVE (internal plan E6; sho
   revision: 6f8e4b8e1880eb9b9e6be03f2464b59c505022a6
   tasks: {math: 300, logic: 362, comprehensive: 240, algorithm: 314}   # vanilla splits, original and AAVE
   accuracy_tasks: [math, logic]
-  logic_labels: [necessarily true, necessarily false, neither]
+  logic_answer_sets:          # a logic item's set is the one containing its gold answer (fallback only)
+    labels: [necessarily true, necessarily false, neither]   # 162 of the 362 logic pairs
+    yes_no: ["yes", "no"]                                     # 100 (quoted: YAML reads bare yes/no as booleans)
+    letters: [a, b, c, d]                                     # 100
   compressors: [L1, L2, SC]  # plus R matched to L2
   rates: [0.75, 0.5, 0.33]
   gen_rate: 0.5
@@ -191,6 +194,13 @@ e6:                          # ReDial, human-written AAVE (internal plan E6; sho
   k_text_offset: 900000      # seeds R: default_rng(86 + offset + pair + 1e6 * form)
   shards: {L1: 4, L2: 2, SC: 4}
   gen_shards: {M1: 2, M2: 4, M3: 2, M4: 2}
+
+x1:                          # Indian English retention (nice-to-have 9; exploratory; decisions log: X1, run as retention)
+  dialect: C
+  dialect_class: IndianDialect   # feature subset: render.disabled_features.IndianDialect
+  render_tasks: 32           # CPU array tasks for the 2,067 SQuAD validation passages (seeds as E1: k = paragraph number)
+  shards: {L1: 4, L2: 2, SC: 4}   # GPU array tasks per compressor (usable passages at the three E2 keep rates)
+  pilot_audit: "content preserved in 42 of 50 pairs (G5 threshold 43), answer preserved 0.84 (pilot round 2)"
 
 x6:                         # exploratory scale and precision check (decisions log)
   questions: 2000

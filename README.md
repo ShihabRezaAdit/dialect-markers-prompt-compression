@@ -56,6 +56,14 @@ E6 (ReDial) is added to `prereg_gen.md` by addendum 2 and X4b (random words prot
 to `prereg_x4.md` by its addendum 1, each committed before the run: `e6-items`, `addendum-gen`, then `e6`,
 `e6-collect`, `gen E6`, `analyze-e6`; `addendum-x4`, then `x4b`, `x4b-collect`, `gen X4B`, `analyze-x4b`.
 
+Addendum 3 freezes the E6 correction (only ReDial's problem text is compressed, its template kept; the logic
+fallback uses each item's own answer set) and X1 (Indian English retention) before either runs. The first E6
+run is moved to `runs/E6_v1` and kept; the re-run uses `e6`, `e6-collect`, `gen E6`, `analyze-e6` as before.
+X1: `x1-render`, `x1-render-collect`, `x1`, `x1-compress-collect`, `analyze-x1` (SAE twins are read from `runs/E2`).
+If the CPU array is held by the CPU quota, `x1-render-gpu` (or `x1-render-gpu nogpu`) runs the same rendering tasks in
+one job on the GPU partition. The X4 and X4b checks hash `prereg_gen.md` only through addendum 2, so later generation
+addenda do not stop them.
+
 `l1-tail` is an analysis of E2's L1 outputs only (which words fall in llmlingua's compressed windows and
 which in the uncompressed tail); it writes to `runs/L1TAIL` and changes nothing in E2.
 

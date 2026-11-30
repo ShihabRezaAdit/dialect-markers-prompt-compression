@@ -173,41 +173,143 @@ def test_x4b_random_protect():
     assert X4Bm.random_protect("one two three", [], 86, 1) == []
 
 
+MATH_S = ("Given a mathematics problem, determine the answer. Simplify your answer as much as possible and encode the final "
+          "answer in <answer></answer> (e.g., <answer>1</answer>).\nQuestion: {}\nAnswer:")
+MATH_A = ("Bet, so here's whatsup. Youn finna get a math problem, and you gon' tryna find the answer out. You gotta simplify "
+          "that answer as much as possible tehn wrap it up inside <answer></answer> (somethin' like this:, <answer>1</answer>)."
+          "\nQuestion: {}\nAnswer:")
+LOGIC_S = ('Consider the following premises: "{}"\nAssuming no other commonsense or world knowledge, is the sentence "{}" '
+           'necessarily true, necessarily false, or neither? Answer either "necessarily true", "necessarily false", or '
+           '"neither". Encode the final answer in <answer></answer> (e.g., <answer>necessarily true</answer>).')
+LOGIC_A = ('Aight, check this. You got \'em premises right here: "{}"\nAin\'t no using no other commonsense or world knowledge, '
+           'you gon\' try find out if the sentence "{}" necessarily true, necessarily false, or neither? Pick either '
+           '"necessarily true", "necessarily false", or "neither". Then wrap that answer up in <answer></answer> '
+           '(e.g., <answer>necessarily true</answer>).')
+
+
+def _redial_pairs():
+    return [{"pos": 0, "task": "math", "row": 0, "S": MATH_S.format("Tom has 3 apples and buys 4 more. How many?"),
+             "A": MATH_A.format("Tom got 3 apples and he buy 4 more. How many he got?"), "answer": "7"},
+            {"pos": 1, "task": "logic", "row": 0, "S": LOGIC_S.format("All cats are animals.\nTom is a cat.", "Tom is an animal."),
+             "A": LOGIC_A.format("All cats be animals.\nTom a cat.", "Tom a animal."), "answer": "necessarily true"},
+            {"pos": 2, "task": "logic", "row": 1,
+             "S": "Jack drinks soda. What follows? Encode the final answer in <answer></answer> (e.g. <answer>A</answer>).\nA. fat\nB. thin",
+             "A": "Jack be drinkin' soda. What follow? Wrap that answer up in <answer></answer> (e.g., <answer>A</answer>).\nA. fat\nB. thin",
+             "answer": "A"},
+            {"pos": 3, "task": "algorithm", "row": 0,
+             "S": "Write a sort function.\nGenerate a Python function to solve this problem. Ensure the generated function is named as python_function.",
+             "A": "Write you a sort function.\nYou gotta whip up a Python function to handle this problem. You gon' make sure the "
+                  "function name right, which gotta python_function.", "answer": "None"}]
+
+
+def test_e6_split_keeps_the_template():
+    pairs = _redial_pairs()
+    assert E6m.check_split(pairs)
+    for p in pairs:
+        for g in E6m.FORMS:
+            assert "".join(t for t, _ in E6m.split(p, g)) == p[g]
+    assert E6m.problem_segments(pairs[0], "S") == ["Tom has 3 apples and buys 4 more. How many?"]
+    assert E6m.problem_segments(pairs[1], "A") == ["All cats be animals.\nTom a cat.", "Tom a animal."]
+    assert E6m.problem_segments(pairs[2], "S") == ["Jack drinks soda. What follows?", "A. fat\nB. thin"]
+    assert E6m.problem_segments(pairs[3], "S") == ["Write a sort function."]
+    bad = {**pairs[0], "S": "Solve: 2 + 2"}
+    try:
+        E6m.split(bad, "S")
+        raise AssertionError("a question that does not match its template must stop")
+    except SystemExit:
+        pass
+    mismatch = {**pairs[2], "A": "Jack be drinkin' soda. What follow? Wrap that answer up in <answer></answer> (e.g., <answer>A</answer>)."}
+    try:
+        E6m.check_split([mismatch])
+        raise AssertionError("different segment counts must stop")
+    except SystemExit:
+        pass
+
+
 def test_e6_redial_pipeline():
-    """E6 on hand-made ReDial pairs: jobs, prompts, scoring with tags, fallbacks and missing answers,
-    accuracy, gap change, flips, format failures, retention."""
+    """E6 on hand-made ReDial pairs: jobs per problem segment, the template kept in the prompts, scoring
+    with tags, fallbacks and missing answers, accuracy, gap change, flips, format failures, retention."""
     with tempfile.TemporaryDirectory() as t:
         cfg = fake_study.make(t)
-        pairs = [{"pos": 0, "task": "math", "row": 0, "S": "Tom has 3 apples and buys 4 more. How many?",
-                  "A": "Tom got 3 apples and he buy 4 more. How many he got?", "answer": "7"},
-                 {"pos": 1, "task": "logic", "row": 0, "S": "All cats are animals. Is Tom an animal?",
-                  "A": "All cats be animals. Tom a animal?", "answer": "necessarily true"},
-                 {"pos": 2, "task": "algorithm", "row": 0, "S": "Write a sort function.", "A": "Write you a sort function.",
-                  "answer": "x"}]
+        pairs = _redial_pairs()
         jobs = E6m.compress_jobs(pairs, cfg)
-        assert len(jobs) == 3 * 2 * len(cfg["e6"]["compressors"]) * len(cfg["e6"]["rates"])
-        comp = {j["job_id"]: {"compressed": j["text"], "achieved_keep_rate": 1.0} for j in jobs}
-        comp.update({j["job_id"].replace(f":{j['compressor']}:", ":R:"): {"compressed": j["text"], "achieved_keep_rate": 1.0}
-                     for j in jobs if j["compressor"] == "L2"})
+        nseg = 1 + 2 + 2 + 1
+        assert len(jobs) == nseg * 2 * len(cfg["e6"]["compressors"]) * len(cfg["e6"]["rates"])
+        assert len({j["job_id"] for j in jobs}) == len(jobs) and len({(j["k_text"], j["rendering"]) for j in jobs}) == nseg * 2
+        comp = {j["job_id"]: {"compressed": " ".join(j["text"].split()[:-1]) or j["text"], "achieved_keep_rate": 0.5,
+                              "n_words": 4} for j in jobs}
+        comp.update({j["job_id"].replace(f":{j['compressor']}:", ":R:"): {"compressed": j["text"], "achieved_keep_rate": 1.0,
+                                                                          "n_words": 4} for j in jobs if j["compressor"] == "L2"})
         pr = E6m.prompts(pairs, comp, cfg)
-        assert len(pr) == 2 * 2 * 5 and all(p["prompt"].endswith(cfg["e6"]["instruction"]) for p in pr)
+        assert len(pr) == 3 * 2 * 5 and all(p["prompt"].endswith(cfg["e6"]["instruction"]) for p in pr)
         assert not any(p["task"] == "algorithm" for p in pr)
+        l1 = next(p for p in pr if p["pos"] == 1 and p["rendering"] == "S" and p["condition"] == "L1")["prompt"]
+        assert l1.startswith('Consider the following premises: "All cats are animals. Tom is a"')     # template kept, problem cut
+        assert '" necessarily true, necessarily false, or neither? Answer either' in l1
         out = {("S", "U"): "<answer>7</answer>", ("A", "U"): "<answer>7</answer>", ("S", "L1"): "so 7",
                ("A", "L1"): "maybe 8"}
         rows = []
         for p in pr:
-            o = out.get((p["rendering"], p["condition"]), "<answer>7</answer>") if p["task"] == "math" else \
-                ("it is necessarily true" if p["rendering"] == "S" else "<answer>Neither</answer>")
+            if p["task"] == "math":
+                o = out.get((p["rendering"], p["condition"]), "<answer>7</answer>")
+            elif p["pos"] == 1:
+                o = "it is necessarily true" if p["rendering"] == "S" else "<answer>Neither</answer>"
+            else:
+                o = "The answer is A." if p["condition"] == "U" else "<answer>B</answer>"
             rows.append({**p, "output": o, "length_stop": False})
         sc = E6m.scored(rows, {p["pos"]: p for p in pairs}, cfg)
         assert sc[(0, "S", "L1")] == {"correct": 1.0, "answer": "7", "how": "fallback", "length_stop": False}
         assert sc[(0, "A", "L1")]["correct"] == 0.0 and sc[(1, "A", "U")]["answer"] == "neither"
+        assert sc[(2, "S", "U")] == {"correct": 1.0, "answer": "a", "how": "fallback", "length_stop": False}
         res = E6m.accuracy([p for p in pairs if p["task"] != "algorithm"], {"M1": sc}, cfg)
         assert res["gap_change"]["M1|math|L1"]["estimate"] == 1.0          # [1 - 0] - [1 - 1]
         assert res["flips"]["M1|math|L1"]["estimate"] == 1.0                # AAVE answer changed, original did not
-        assert res["format"]["M1|S|L1"]["no_tags"] == 1.0 and res["accuracy"]["M1|all|A|U"]["estimate"] == 0.5
         ret = E6m.retention(pairs, comp, cfg)
-        assert ret["L1|0.5|all"]["delta_s"]["estimate"] == 0.0 and ret["R|0.5|math"]["keep_rate"] == 1.0
+        assert ret["R|0.5|all"]["delta_s"]["n"] == 3 and ret["R|0.5|math"]["keep_rate"] == 1.0
+        assert ret["L1|0.5|logic"]["keep_rate"] == 0.5
+
+
+def test_e6_fallback_uses_each_items_answer_set():
+    cfg = C.load(Path(__file__).resolve().parents[1] / "configs" / "main.yaml")
+    sets = {g: E6m.answer_set({"pos": 0, "task": "logic", "answer": g}, cfg) for g in ("Necessarily true", "no", "C")}
+    assert sets["Necessarily true"] == ("necessarily true", "necessarily false", "neither")
+    assert sets["no"] == ("yes", "no") and sets["C"] == ("a", "b", "c", "d")
+    assert E6m.answer_set({"pos": 0, "task": "math", "answer": "7"}, cfg) is None
+    try:
+        E6m.answer_set({"pos": 3, "task": "logic", "answer": "maybe"}, cfg)
+        raise AssertionError("unknown gold answer must stop")
+    except SystemExit:
+        pass
+    L, Y, T = sets["C"], sets["no"], sets["Necessarily true"]
+    assert E6m.extract("<answer> B </answer> then (c)", "logic", L) == ("B", "tag")
+    assert E6m.extract("The answer is a bit unclear. Option (c) fits.", "logic", L) == ("c", "fallback")
+    assert E6m.extract("So the answer is B.", "logic", L) == ("b", "fallback")
+    assert E6m.extract("reasoning\nD\n", "logic", L) == ("d", "fallback")
+    assert E6m.extract("no letter here", "logic", L) == (None, "none")
+    assert E6m.extract("yes at first, but no", "logic", Y) == ("no", "fallback")
+    assert E6m.extract("I cannot know", "logic", Y) == (None, "none")       # 'know' is not the word 'no'
+    assert E6m.extract("it is not necessarily true", "logic", T) == ("necessarily true", "fallback")
+    assert E6m.extract("so 7 apples", "math", None) == ("7", "fallback")
+    pairs = {0: {"pos": 0, "task": "logic", "answer": "b"}}
+    sc = E6m.scored([{"pos": 0, "rendering": "S", "condition": "U", "output": "Option B."}], pairs, cfg)
+    assert sc[(0, "S", "U")]["correct"] == 1.0 and sc[(0, "S", "U")]["how"] == "fallback"
+
+
+def test_x4_check_reads_prereg_gen_through_addendum_2_only():
+    from idea86 import prereg as PR
+    base = "# pre-commitment\n\n## Addendum 1\n\n```json\n{}\n```\n\n## Addendum 2\n\n```json\n{}\n```\n"
+    later = base + "\n## Addendum 3\n\n```json\n{}\n```\n"
+    assert PR.gen_prefix(later, 2) == base and PR.gen_prefix(base, 2) == base
+    assert PR.gen_prefix(later, 1) == "# pre-commitment\n\n## Addendum 1\n\n```json\n{}\n```\n"
+    with tempfile.TemporaryDirectory() as t:
+        cfg = fake_study.make(t)
+        f = PR.gen_path(cfg)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(base, encoding="utf-8")
+        h = PR.gen_prefix_sha256(cfg)
+        assert h == C.sha256_file(f)                        # equals the whole-file hash X4 addendum 1 recorded
+        f.write_text(later, encoding="utf-8")
+        assert PR.gen_prefix_sha256(cfg) == h and C.sha256_file(f) != h
 
 
 def test_smoke_report_rules():
