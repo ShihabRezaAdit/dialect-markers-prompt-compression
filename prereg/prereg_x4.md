@@ -204,3 +204,44 @@ Written 2026-11-29T20:45:30Z at git commit `f64ed870fb8a5aea3284aa1805054e771dd7
  }
 }
 ```
+
+## Addendum 1
+
+Written 2026-11-30T07:16:51Z at git commit `864df0c022088ac066cefdd8b79d0501c61e9b05`, before any run that uses the changed values. Decisions log: X4b matched-protection control frozen before it runs; decisions log: X4b. Changed: config:x4b, module:x4.py, module:x4b.py, prereg_gen_sha256. The pre-commitment above is unchanged; every X4 and X4b step checks the current code and settings against it with this addendum applied.
+
+```json
+{
+ "addendum": 1,
+ "changed": [
+  "config:x4b",
+  "module:x4.py",
+  "module:x4b.py",
+  "prereg_gen_sha256"
+ ],
+ "code_hash": "176143210c8acf156b4d148406f348bb2e017214119ae697b254959535c72a9f",
+ "decision": "X4b matched-protection control frozen before it runs; decisions log: X4b.",
+ "git_commit": "864df0c022088ac066cefdd8b79d0501c61e9b05",
+ "plan_sources_sha256": {
+  "annotation_guide_pdf": "db6115222a1976e8b3fb78726e1a2c1f016bb79dded43c5ab8d2f97626d486a0",
+  "internal_plan_tex": "80c5e15d6b7834b7f6d3a1df0d58a790e2f54db348839dde9222e59904898cfe",
+  "professor_proposal_tex": "12e21132438d7f3f469acd6a5a4218cc3c7a7a2af8ed5af53a94560c98448128"
+ },
+ "state_changes": {
+  "frozen_sha256": {
+   "config:x4": "e8de9f484921ddc829f58147dac2d949dbc003443070c67970b54ba5a7ec23b2",
+   "config:x4b": "df2113e70be1e7c2a1368001fcc156efe92533c0d1620f77c6f641b206215028",
+   "module:protect.py": "60205d99ff85666879f90d90f99de392a8c16ba75ed8952978359c46fcdce33e",
+   "module:x4.py": "f81378cb1b46426a5ce13aba8c76500e4040e2e9050aa06e17b298307f3d0c20",
+   "module:x4b.py": "6c4d3ebf257f423cc3595f486dc7f4880f1267cc1821e2c52db217574a3f07b1"
+  },
+  "prereg_gen_sha256": "141631fd308a060da3202e7e43a5dbb7bedd80b153dd872ecda6b1faacc2e065"
+ },
+ "unit_tests": {
+  "code_hash": "176143210c8acf156b4d148406f348bb2e017214119ae697b254959535c72a9f",
+  "git_commit": "c52560c31fb6f9d8524e9ff9d9b6050652f28a87",
+  "passed": true,
+  "utc": "2026-11-30T05:03:51Z"
+ },
+ "written_utc": "2026-11-30T07:16:51Z"
+}
+```
