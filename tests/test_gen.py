@@ -123,13 +123,21 @@ def test_e3_e4_x4_x6_pipeline_on_fake_study():
         xj = X4.x4_jobs(items, rendered, cfg)
         assert {j["source"] for j in xj} >= {"rule"} and all(j["protect"] for j in xj)
         x4 = {j["job_id"]: {"compressed": j["text"], "source": j["source"], "compressor": j["compressor"],
-                            "corpus": j["corpus"], "achieved_keep_rate": 1.0} for j in xj}
+                            "corpus": j["corpus"], "pos": j["pos"], "rendering": j["rendering"], "achieved_keep_rate": 1.0}
+              for j in xj}
         xp = X4.x4_prompts(items, rendered, e2, x4, cfg)
         x4a = {m: X4.x4_answer_map(_answers(xp, items)) for m in ("M1",)}
         r = X4.x4_analysis(items, rendered, e2, x4, {"M1": ans["M1"]}, x4a, prim, cfg)
         cell = r["retention"]["rule|squad|L1"]
         assert cell["n"] > 0 and "delta_s_protected" in cell
         assert "gamma|rule|M1|L1" in r["accuracy"]
+        lx = r["retention"]["lexicon|squad|L1"]           # lexicon: all texts plus the marker-text subsets
+        for lab in ("dialect_marker_texts", "sae_marker_texts"):
+            assert lab in lx and lx[lab]["of"] == lx["n"] and "own_position" in lx[lab]
+            assert lab in r["accuracy"]["gamma|lexicon|M1|L1"]
+        mk = X4.marker_positions(x4, "squad", "A", "L1", "lexicon")
+        assert 0 < lx["dialect_marker_texts"]["texts"] <= len(mk) and lx["dialect_marker_texts"]["texts"] <= lx["n"]
+        assert "dialect_marker_texts" not in r["retention"]["rule|squad|L1"]     # the rule source protects every text
         # X6
         x6q = G.x6_questions(prim, 50)
         assert len(x6q) == min(50, len(prim)) and x6q == G.x6_questions(prim, 50)

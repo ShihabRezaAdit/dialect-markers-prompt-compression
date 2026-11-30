@@ -220,6 +220,24 @@ def _levels(base: dict, prot: dict, name: str, B: int, seed: int) -> dict:
     return out
 
 
+def _retention_cell(base, prot, base_o, prot_o, keep, B, seed) -> dict:
+    """Delta_s change (primary) and own-position change (secondary) over the texts in `keep` (None: all)."""
+    pick = (lambda d: d) if keep is None else (lambda d: {k: v for k, v in d.items() if k in keep})
+    b, p_, bo, po = pick(base), pick(prot), pick(base_o), pick(prot_o)
+    cell = paired_diff(b, p_, {k: k for k in b}, B, seed)
+    cell.update(_levels(b, p_, "delta_s", B, seed))
+    own = paired_diff(bo, po, {k: k for k in bo}, B, seed)
+    own.update(_levels(bo, po, "delta_s", B, seed))
+    cell["own_position"] = own
+    return cell
+
+
+def marker_positions(x4: dict, corpus: str, g: str, c: str, src: str) -> set:
+    """Positions of the texts that were re-compressed with protection, that is, with at least one detected marker."""
+    return {r["pos"] for r in x4.values() if r.get("corpus") == corpus and r.get("rendering") == g
+            and r["compressor"] == c and r.get("source") == src and r.get("compressed") is not None}
+
+
 def x4_analysis(items, rendered, e2, x4, e3_ans, x4_ans, qset, cfg) -> dict:
     """Retention: Delta_s with protection minus without, paired by text (primary), and the same with survival
     read at each word's own position (secondary, own_position); accuracy: Delta_gamma and Delta_phi with
@@ -245,12 +263,15 @@ def x4_analysis(items, rendered, e2, x4, e3_ans, x4_ans, qset, cfg) -> dict:
                     o0, o1 = delta_s_own_position(sae, dia, *b0), delta_s_own_position(sae, dia, *b1)
                     if o0 is not None and o1 is not None:
                         base_o[pos], prot_o[pos] = o0, o1
-                cell = paired_diff(base, prot, {p: p for p in base}, B, seed)
-                cell.update(_levels(base, prot, "delta_s", B, seed))
-                # secondary: survival read at each word's own position (glued markers count as kept)
-                own = paired_diff(base_o, prot_o, {p: p for p in base_o}, B, seed)
-                own.update(_levels(base_o, prot_o, "delta_s", B, seed))
-                cell["own_position"] = own
+                cell = _retention_cell(base, prot, base_o, prot_o, None, B, seed)
+                if src == "lexicon":
+                    # descriptive (decisions log: X4 lexicon subsets): only the pairs whose dialect side had at
+                    # least one detected marker, and only those whose SAE side had one, with their shares
+                    for lab, g in (("dialect_marker_texts", gD), ("sae_marker_texts", gS)):
+                        keep = marker_positions(x4, corpus, g, c, src) & set(base)
+                        sub = _retention_cell(base, prot, base_o, prot_o, keep, B, seed)
+                        sub.update(texts=len(keep), of=len(base), share=len(keep) / len(base) if base else None)
+                        cell[lab] = sub
                 kr = [r["achieved_keep_rate"] for k, r in x4.items() if r.get("source") == src and r["compressor"] == c
                       and r.get("corpus") == corpus and r.get("achieved_keep_rate") is not None]
                 cell["keep_rate_protected_texts"] = float(np.mean(kr)) if kr else None
@@ -266,7 +287,15 @@ def x4_analysis(items, rendered, e2, x4, e3_ans, x4_ans, qset, cfg) -> dict:
                     a1[(qp, g, cnd)] = v
             for c in cfg["x4"]["compressors"]:
                 for name, fn in (("gamma", M.gap_items), ("phi", M.flip_items)):
-                    res["accuracy"][f"{name}|{src}|{m}|{c}"] = paired_diff(fn(qs, a0, "A", c), fn(qs, a1, "A", c), qmap, B, seed)
+                    cell = paired_diff(fn(qs, a0, "A", c), fn(qs, a1, "A", c), qmap, B, seed)
+                    if src == "lexicon":
+                        for lab, g in (("dialect_marker_texts", "A"), ("sae_marker_texts", "S")):
+                            mk = marker_positions(x4, "squad", g, c, src)
+                            sub_q = [q for q in qs if q["ppos"] in mk]
+                            sub = paired_diff(fn(sub_q, a0, "A", c), fn(sub_q, a1, "A", c), qmap, B, seed)
+                            sub.update(questions=len(sub_q), of=len(qs), share=len(sub_q) / len(qs) if qs else None)
+                            cell[lab] = sub
+                    res["accuracy"][f"{name}|{src}|{m}|{c}"] = cell
     return res
 
 
@@ -349,8 +378,30 @@ def step_analyze_x4(st) -> None:
         o = c.get("own_position", {})
         L.append(f"| {k} | {_fmt(c)} | {_fmt(c.get('delta_s_unprotected'))} | {_fmt(c.get('delta_s_protected'))} | "
                  f"{_fmt(o)} | {_fmt(o.get('delta_s_unprotected'))} | {_fmt(o.get('delta_s_protected'))} |")
+    L += ["", "## Lexicon version: all texts and only texts with a detected marker (descriptive, exploratory)", "",
+          "The lexicon protects only texts in which it detects a marker; the others keep their E2 output. Below, the "
+          "change with protection over all pairs (as above), over the pairs whose dialect side had a detected marker, "
+          "and over the pairs whose SAE side had one, with the share of such pairs.", "",
+          "| Corpus / compressor | Subset | Pairs (share) | Delta_s change | Own position change |", "|---|---|---|---|---|"]
+    for k, c in sorted(res["retention"].items()):
+        if not k.startswith("lexicon|"):
+            continue
+        _, corpus, comp = k.split("|")
+        L.append(f"| {corpus} / {comp} | all texts | {c.get('n', 'n/a')} | {_fmt(c)} | {_fmt(c.get('own_position'))} |")
+        for lab, name in (("dialect_marker_texts", "dialect side with a marker"), ("sae_marker_texts", "SAE side with a marker")):
+            sub = c.get(lab, {})
+            sh = f"{sub.get('texts')} of {sub.get('of')} ({sub['share']:.1%})" if sub.get("share") is not None else "n/a"
+            L.append(f"| {corpus} / {comp} | {name} | {sh} | {_fmt(sub)} | {_fmt(sub.get('own_position'))} |")
     L += ["", "## Accuracy: Delta_gamma and Delta_phi protected minus unprotected (primary set)", ""]
-    L += [f"- {k}: {_fmt(c)}" for k, c in sorted(res["accuracy"].items())]
+    for k, c in sorted(res["accuracy"].items()):
+        line = f"- {k}: {_fmt(c)}"
+        if k.split("|")[1] == "lexicon":
+            for lab, name in (("dialect_marker_texts", "questions on passages with a dialect-side marker"),
+                              ("sae_marker_texts", "on passages with an SAE-side marker")):
+                sub = c.get(lab, {})
+                if sub.get("share") is not None:
+                    line += f"; {name}: {_fmt(sub)} ({sub['questions']} of {sub['of']}, {sub['share']:.1%})"
+        L.append(line)
     p = st.p("X4", "report", "X4_report.md")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(L), encoding="utf-8")

@@ -14,7 +14,7 @@ isolation:                  # the main study may not read any file in these loca
   forbidden: [pilot, runs/pilot_archive, runs/P0, runs/P0_smoke, runs/P0_round1, P0_annotation, P0_results]
 
 plan_sources:               # SHA-256 of the binding plan sources and the frozen annotation guide
-  internal_plan_tex: 634fd8f57e167ce35b3ebe8163923aa44888f320b5ead2a54e35b7191c6d4713
+  internal_plan_tex: 7e67ef898eed3dd9d468f10565e2a7ec36c8de1edb9cd3b873f312180a36d560
   professor_proposal_tex: 98d8f5a0891ee6f958975bcf43157401bc1cdbd0072a8081dfdc9c72c0fff270
   annotation_guide_pdf: db6115222a1976e8b3fb78726e1a2c1f016bb79dded43c5ab8d2f97626d486a0
 
@@ -119,7 +119,10 @@ x5:                         # exploratory: rendered versus natural AAE on the sa
 # Changes to code or settings frozen by prereg_main.md (modules and config sections used by E1, E2, E5a and
 # X5). Each entry: "module:<file>.py" or "config:<section>" -> {sha256: <new SHA-256; for a section, of its
 # JSON as in prereg.stable_hash>, decision: <decisions-log entry>}. Every step stops on an unlisted change.
-frozen_changes: {}
+frozen_changes:
+  "x4:module:x4.py":          # after prereg_x4.md, before any X4 result: lexicon subsets added to the X4 report
+    sha256: f81378cb1b46426a5ce13aba8c76500e4040e2e9050aa06e17b298307f3d0c20
+    decision: "Decisions log: X4 lexicon subsets (descriptive), added before any X4 result existed."
 
 # ---------------------------------------------------------------- second pre-commitment (generation)
 generate:                   # internal plan Section 12; frozen in prereg/prereg_gen.md before any E3 answer
