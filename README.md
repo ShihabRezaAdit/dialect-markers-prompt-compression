@@ -68,3 +68,15 @@ addenda do not stop them.
 which in the uncompressed tail); it writes to `runs/L1TAIL` and changes nothing in E2.
 
 Source texts, rendered texts and annotation sheets are never committed; they move by scp.
+
+## Exploratory read-only analyses (decisions log, December 2026)
+
+Run from the repository root with env-stats active, after `git pull`. Each reads only saved outputs,
+writes to a new folder and refuses to run if that folder is not empty.
+
+- `python scripts/exploratory/e3_vs_random.py`: passage-only compression, each compressor (L1, L2, SC)
+  minus random deletion for Delta_phi and Delta_gamma per model, from the saved E3 answers; R's own values
+  beside each difference -> `runs/E3_vsR/`.
+- `python scripts/exploratory/answer_survival.py`: gold-answer survival in the saved compressed SAE and
+  AAVE passages (L1, L2, SC, R at 0.5), and the corrected E6 run's share of math problems with every number
+  kept -> `runs/E3_survival/`.
