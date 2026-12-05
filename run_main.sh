@@ -54,6 +54,8 @@
 #   x1-render-collect  merge the X1 rendering shards (rendering methods, markers)
 #   x1               compress the Indian English passages with L1, L2, SC (GPU arrays; x1-shard <c> <i>)
 #   x1-compress-collect  merge them and build R (matched to L2); then analyze-x1
+#   x5m              X5_E5a (exploratory): E5a scorers on the X5 rendered tweets (GPU arrays L1 4, L2 1, SC 4;
+#                    x5m-shard <S> <i> re-runs one); then x5m-analyze (also the tie-averaged E5a Spearman)
 #   status           which outputs exist
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -108,6 +110,13 @@ cpu_array() {  # cpu_array <job-name> <ntasks>
   sbatch --parsable --job-name "$name" --partition "$CPU_PARTITION" --array "0-$((n - 1))" \
     --cpus-per-task "$RENDER_CPUS" --mem "$RENDER_MEM" --time "$TIME_RENDER" $(qos) \
     --output "logs/%x_%A_%a.out" slurm/render_array.sbatch "$n" "$@"
+}
+
+script_gpu_array() {  # script_gpu_array <job-name> <array spec> <env> <script> <script args...>
+  local name="$1" arr="$2" env="$3"; shift 3
+  sbatch --parsable --job-name "$name" --partition "$PARTITION" --gres "$GPU_GRES" --array "$arr" \
+    --cpus-per-task "$CPUS_PER_TASK" --mem "$MEM" --time "$TIME_GPU" $(qos) \
+    --output "logs/%x_%A_%a.out" slurm/script_gpu_job.sbatch "$env" "$@"
 }
 
 envof() { [ "$1" = SC ] && echo sc || echo compress; }
@@ -259,5 +268,17 @@ case "$step" in
             n=$( (act stats; ix nshards --experiment X1 --compressor "$c") 2>/dev/null | tail -1)
             j=$(gpu_array "ix_X1_$c" "$i" "$(envof "$c")" compress --compressor "$c" --nshards "$n" --experiment X1)
             echo "submitted X1 $c shard $i: job $j" ;;
-  *) sed -n '2,57p' "$0"; exit 1 ;;
+  x5m)      X5M=scripts/exploratory/x5_mechanism.py
+            for s in L1 L2 SC; do
+              n=$(case $s in L1) echo 4 ;; L2) echo 1 ;; SC) echo 4 ;; esac)
+              j=$(script_gpu_array "ix_X5E5a_$s" "0-$((n - 1))" "$(envof $s)" "$X5M" score --scorer $s --nshards "$n")
+              echo "submitted X5_E5a $s: array $j ($n shards)"
+            done
+            echo "when all finish: ./run_main.sh x5m-analyze" ;;
+  x5m-shard) s="${ARGS[0]:?scorer}"; i="${ARGS[1]:?shard index}"
+            n=$(case $s in L1) echo 4 ;; L2) echo 1 ;; SC) echo 4 ;; esac)
+            j=$(script_gpu_array "ix_X5E5a_$s" "$i" "$(envof "$s")" scripts/exploratory/x5_mechanism.py score --scorer "$s" --nshards "$n")
+            echo "submitted X5_E5a $s shard $i: job $j" ;;
+  x5m-analyze) ( act stats; python scripts/exploratory/x5_mechanism.py analyze ) ;;
+  *) sed -n '2,59p' "$0"; exit 1 ;;
 esac

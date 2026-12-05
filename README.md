@@ -80,3 +80,11 @@ writes to a new folder and refuses to run if that folder is not empty.
 - `python scripts/exploratory/answer_survival.py`: gold-answer survival in the saved compressed SAE and
   AAVE passages (L1, L2, SC, R at 0.5), and the corrected E6 run's share of math problems with every number
   kept -> `runs/E3_survival/`.
+
+## Exploratory scorer analysis on the X5 rendered tweets (decisions log, 5 December 2026)
+
+`scripts/exploratory/x5_mechanism.py` runs the E5a scorer analysis on the X5 rendered tweets, with natural
+AAE on the same 14,980 tweets beside it, and adds the tie-averaged Spearman correlation next to E5a's
+(also for the original E5a results, read-only; `runs/E5/` is not changed). It needs GPU scoring:
+`./run_main.sh x5m` (arrays L1 4, L2 1, SC 4; `x5m-shard <S> <i>` re-runs one), then
+`./run_main.sh x5m-analyze` -> `runs/X5_E5a/`.
