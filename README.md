@@ -88,3 +88,10 @@ AAE on the same 14,980 tweets beside it, and adds the tie-averaged Spearman corr
 (also for the original E5a results, read-only; `runs/E5/` is not changed). It needs GPU scoring:
 `./run_main.sh x5m` (arrays L1 4, L2 1, SC 4; `x5m-shard <S> <i>` re-runs one), then
 `./run_main.sh x5m-analyze` -> `runs/X5_E5a/`.
+
+## E1 audit agreement (decisions log, 4 December 2026)
+
+`python scripts/e1_agreement.py` (env-stats, after the re-label import): the project lead's original labels against
+the re-label (20 pairs) and against the second annotator (150 pairs); per label agreement, Cohen's kappa, Gwet's AC1,
+linear-weighted kappa for FLUENCY, YES rates with Wilson intervals -> `runs/E1_agreement/`. Read-only; the original
+labels stay the primary audit.
