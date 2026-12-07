@@ -8,6 +8,8 @@ or generation except A5, which re-compresses 100 SAE SQuAD passages with LLMLing
             the rendering's active features put in place of a/an/the are removed, in every answer and gold;
             the substitutes are read off the E1 rule logs (replace ops with one SAE article and one other
             dialect word, typed by a logged feature; a word is a substitute with at least MIN_SUB_OPS such ops);
+            a string that the removal would leave empty keeps its original normalisation (counted);
+        v1b as v1, but "one" is never removed (it is also a number);
         v2  the gold set extended with the aligned span of each gold answer in the rendered AAVE passage
             (word alignment of the SAE and AAVE passages, as for Delta_s); each answer scores the max over
             the SAE golds and the aligned AAVE spans; original normalisation.
@@ -24,11 +26,17 @@ or generation except A5, which re-compresses 100 SAE SQuAD passages with LLMLing
       with at least MIN_A3_PAIRS pairs).
   A4  Delta_phi split by whether the uncompressed answer was correct (EM = 1 against the SAE golds): flip rates
       in each variety among its own correct (incorrect) answers and their difference, and Delta_phi on the
-      questions correct in both varieties, wrong in both, and correct in only one.
+      questions correct in both varieties, wrong in both, and correct in only one. Sensitivity: the same with
+      "correct" = EM under the v1b normalisation (flips unchanged).
   A5  LLMLingua configuration: our call against the package defaults (read from the installed llmlingua), the
       README example and the paper's settings; 100 SAE passages (default_rng(86) sample of primary-set
       paragraphs) compressed with each call; word overlap of the kept words with our call, the share of words in
-      the uncompressed tail, keep rate and gold-answer survival.
+      the uncompressed tail, keep rate and gold-answer survival; every call split by passages with at least and
+      fewer than 200 Llama-2 tokens.
+  A6  Broken words (E2 outputs, SQuAD, rho 0.5, usable pairs; L1, L2, SC, R; SAE and AAVE side): per text, output
+      word tokens / original words; original words kept whole (PARTIAL not counted) / original words; the share of
+      output word tokens outside the equal blocks of the alignment. R only deletes whole words, so its values show
+      the alignment's own loss. Also gold-answer survival on the primary set (checked against E3_survival).
 
 Reads only (runs/ROB_A/ is the only folder written):
   configs/main.yaml; runs/E1/items.json, runs/E1/render/rendered.json,
@@ -37,18 +45,17 @@ Reads only (runs/ROB_A/ is the only folder written):
   runs/E3/sets.json, runs/E3/prompts.jsonl, runs/E3/gen/<M1..M4>/, runs/E3/results/e3.json;
   runs/X4/compress/*.jsonl, runs/X4/prompts.jsonl, runs/X4/gen/<M1..M4>/, runs/X4/results/x4.json;
   runs/X4B/compress/*.jsonl, runs/X4B/gen/<M1..M4>/, runs/X4B/results/x4b.json;
-  runs/X5/render/rendered.json, runs/X5/compress/{L1,L2,SC,R}.jsonl
+  runs/X5/render/rendered.json, runs/X5/compress/{L1,L2,SC,R}.jsonl; E3_survival's answer_survival.json
 Writes: runs/ROB_A/results/{a1_a4.json,a5.json,rob_a.json}, runs/ROB_A/report/ROB_A_report.md
 
 Run from the repository root:
-  python scripts/exploratory/robustness_a.py cpu      (env-stats; A1 to A4)
+  python scripts/exploratory/robustness_a.py cpu      (env-stats; A1 to A4, A6)
   python scripts/exploratory/robustness_a.py a5       (env-compress, one GPU; A5)
   python scripts/exploratory/robustness_a.py report   (env-stats; merges both into rob_a.json and the report)
 """
-import string
+import json
 import sys
-from collections import Counter, defaultdict
-from pathlib import Path
+from collections import Counter
 
 import numpy as np
 
@@ -57,7 +64,7 @@ from idea86 import stats as S
 from idea86 import survival as sv
 from idea86.config import load, read_json, read_jsonl, write_json
 from idea86.isolation import install_guard
-from idea86.score import is_flip, normalize_answer
+from idea86.score import answer_survives, exact_match, is_flip, normalize_answer
 from idea86.study import Study
 
 OUT = "ROB_A"
@@ -70,6 +77,12 @@ DOMINANT = "demonstrative_for_definite_articles"   # the -> that
 TOP_FEATURES = 5
 MIN_A3_PAIRS = 20
 A5_PASSAGES = 100
+A5_SPLIT = 200            # Llama-2 tokens: the package's default window
+KEEP_IN_V1B = frozenset({"one"})
+L1TAIL_REF = ("runs/L1TAIL/report/L1_tail_report.md, section 4: for passages with at least 200 Llama-2 tokens our call and "
+              "the package's default call give identical outputs (30 of 30 sampled passages); for shorter passages the "
+              "package's default call keeps 0.956 of the words.")
+VARIANTS = ("original", "v1_symmetric_normalisation", "v1b_one_kept", "v2_aligned_aave_gold")
 TOL = 1e-9
 
 
@@ -105,17 +118,78 @@ def check(name: str, got: float, want, tol: float = TOL) -> None:
         raise SystemExit(f"{name}: recomputed {got} != reported {want}; stopping")
 
 
-# ---------------------------------------------------------------- A1 scoring variants
+def stream(path):
+    """Rows of a jsonl file one at a time (the E2 files hold three keep rates; only 0.5 is kept in memory)."""
+    if not path.exists():
+        raise SystemExit(f"{path} missing")
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                yield json.loads(line)
 
-_PUNCT = set(string.punctuation)
+
+def load_rho(st, exp: str) -> dict:
+    """job_id -> {"compressed"} for the L1, L2, SC and R compressions of one experiment at RHO."""
+    return {r["job_id"]: {"compressed": r.get("compressed")} for c in COMP
+            for r in stream(st.p(exp, "compress", f"{c}.jsonl")) if r["rho"] == RHO}
+
+
+def survival_file(st):
+    """answer_survival.py writes to runs/E3_survival/; the laptop copy has a results/ folder."""
+    for f in (st.p("E3_survival", "answer_survival.json"), st.p("E3_survival", "results", "answer_survival.json")):
+        if f.exists():
+            return f
+    raise SystemExit(f"{st.p('E3_survival', 'answer_survival.json')} missing (A6 checks gold-answer survival against it)")
+
+
+# ---------------------------------------------------------------- A1 scoring variants
 
 
 def make_norm(drop: frozenset):
-    """SQuAD v1.1 normalisation, then the words in `drop` removed (v1); drop empty gives the original."""
+    """SQuAD v1.1 normalisation, then the words in `drop` removed (v1, v1b); a string that this would leave empty
+    keeps its original normalisation; drop empty gives the original. Results are cached per string."""
+    cache: dict[str, str] = {}
+
     def norm(s: str) -> str:
-        n = normalize_answer(s)
-        return " ".join(w for w in n.split() if w not in drop) if drop else n
+        if s not in cache:
+            n = normalize_answer(s)
+            cache[s] = (" ".join(w for w in n.split() if w not in drop) or n) if drop else n
+        return cache[s]
     return norm
+
+
+def emptied(s: str, drop: frozenset) -> bool:
+    """Removing `drop` from the normalised string would leave nothing (and the string is not already empty)."""
+    w = normalize_answer(s).split()
+    return bool(w) and all(x in drop for x in w)
+
+
+def emptied_counts(qs, answers: dict, drop: frozenset) -> dict:
+    """Strings that keep the original normalisation: gold strings (distinct per question) and saved answers.
+    answers: experiment -> model -> answer map whose keys start with the question position."""
+    pos = {q["pos"] for q in qs}
+    gold_q, ans_q, by_exp, n_gold, distinct = set(), set(), {}, 0, set()
+    for q in qs:
+        for g in set(q["answers"]):
+            if emptied(g, drop):
+                n_gold += 1
+                gold_q.add(q["pos"])
+                distinct.add(normalize_answer(g))
+    for exp, maps in answers.items():
+        n = total = 0
+        for a in maps.values():
+            for k, v in a.items():
+                if k[0] not in pos:
+                    continue
+                total += 1
+                if emptied(v, drop):
+                    n += 1
+                    ans_q.add(k[0])
+                    distinct.add(normalize_answer(v))
+        by_exp[exp] = {"affected": n, "answers": total}
+    return {"gold_strings": n_gold, "questions_with_affected_gold": len(gold_q), "answers": by_exp,
+            "questions_with_affected_answer": len(ans_q), "questions_affected": len(gold_q | ans_q),
+            "distinct_normalised_strings": sorted(distinct)[:50]}
 
 
 def f1_with(norm, pred: str, gold: str) -> float:
@@ -132,8 +206,13 @@ def make_scorer(norm):
         p = norm(pred)
         return float(any(p == norm(g) for g in golds))
 
+    memo: dict = {}
+
     def f1(pred, golds):
-        return max(f1_with(norm, pred, g) for g in golds)
+        k = (pred, tuple(golds))
+        if k not in memo:
+            memo[k] = max(f1_with(norm, pred, g) for g in golds)
+        return memo[k]
     return em, f1
 
 
@@ -230,6 +309,7 @@ def a1(st, cfg, items, rendered, qs, qmap, e3a, x4a, x4ba, x4, x4b, B, seed) -> 
     variants = {
         "original": (make_norm(frozenset()), lambda q: q["answers"]),
         "v1_symmetric_normalisation": (make_norm(frozenset(subs)), lambda q: q["answers"]),
+        "v1b_one_kept": (make_norm(subs - KEEP_IN_V1B), lambda q: q["answers"]),
         "v2_aligned_aave_gold": (make_norm(frozenset()), lambda q: q["answers"] + ext[q["pos"]]),
     }
     models = sorted(e3a)
@@ -242,13 +322,19 @@ def a1(st, cfg, items, rendered, qs, qmap, e3a, x4a, x4ba, x4, x4b, B, seed) -> 
             check(f"E3 phi|{m}|{c}", v["estimate"], rep.get("estimate"))
             flips[f"{m}|{c}"] = v
     # flip decisions that would change if flips also used the v1 normalisation (descriptive only)
-    nv1 = make_norm(frozenset(subs))
-    changed = {m: sum(1 for (qp, g, c), a in e3a[m].items() if c != "U" and (qp, g, "U") in e3a[m]
-                      and is_flip(a, e3a[m][(qp, g, "U")]) != (nv1(a) != nv1(e3a[m][(qp, g, "U")]))) for m in models}
+    changed = {}
+    for vname in ("v1_symmetric_normalisation", "v1b_one_kept"):
+        nv = variants[vname][0]
+        changed[vname] = {m: sum(1 for (qp, g, c), a in e3a[m].items() if c != "U" and (qp, g, "U") in e3a[m]
+                                 and is_flip(a, e3a[m][(qp, g, "U")]) != (nv(a) != nv(e3a[m][(qp, g, "U")]))) for m in models}
+    saved = {"E3": e3a, "X4": x4a, "X4B": x4ba}
+    kept_original = {"v1_symmetric_normalisation": emptied_counts(qs, saved, subs),
+                     "v1b_one_kept": emptied_counts(qs, saved, subs - KEEP_IN_V1B)}
     res = {"substitutes": sub_info, "questions": len(qs),
            "questions_with_aligned_aave_gold": sum(1 for v in ext.values() if v),
            "flip_cells_identical_to_reported": True, "flip_cells": flips,
-           "flip_decisions_changed_if_flips_used_v1": changed, "variants": {}}
+           "flip_decisions_changed_if_flips_used_v1": changed,
+           "original_normalisation_kept": kept_original, "variants": {}}
     for vname, (norm, golds_of) in variants.items():
         em, f1 = make_scorer(norm)
         out = {"accuracy": {}, "gap_uncompressed": {}, "delta_gamma": {}, "x4": {}, "x4b": {}}
@@ -378,10 +464,7 @@ def a2(st, cfg, items, rendered, e2, B, seed) -> dict:
     rt = {v["pos"]: v for v in x5r.values() if v.get("ok") and v.get("text")}
     if any("rules" not in v for v in rt.values()):
         raise SystemExit("X5 rendered tweets carry no rule log; per-feature survival on rendered tweets cannot be typed")
-    x5 = {}
-    for c in COMP:
-        for r in read_jsonl(st.p("X5", "compress", f"{c}.jsonl")):
-            x5[r["job_id"]] = r
+    x5 = load_rho(st, "X5")
     tw = {t["pos"]: t for t in items["tweets"]}
 
     def tw_comp(pos, side, c):
@@ -450,9 +533,8 @@ def ratio_diff_cell(num_a, den_a, num_b, den_b, B, seed) -> dict:
             "rate_b": float(nb.sum() / db.sum()), "n_a": int(da.sum()), "n_b": int(db.sum())}
 
 
-def a4(e3a, qs, qmap, B, seed) -> dict:
-    from idea86.score import exact_match
-
+def a4(e3a, qs, qmap, B, seed, em=exact_match) -> dict:
+    """em(answer, golds) decides whether the uncompressed answer was correct; flips keep the original definition."""
     clusters = sorted({qmap[q["pos"]] for q in qs})
     ci = {c: i for i, c in enumerate(clusters)}
     res = {}
@@ -464,7 +546,7 @@ def a4(e3a, qs, qmap, B, seed) -> dict:
                 k = {(g, x): (q["pos"], g, x) for g in ("S", "A") for x in ("U", c)}
                 if any(v not in a for v in k.values()):
                     continue
-                corr = {g: exact_match(a[k[(g, "U")]], q["answers"]) == 1.0 for g in ("S", "A")}
+                corr = {g: em(a[k[(g, "U")]], q["answers"]) == 1.0 for g in ("S", "A")}
                 flip = {g: float(is_flip(a[k[(g, c)]], a[k[(g, "U")]])) for g in ("S", "A")}
                 j = ci[qmap[q["pos"]]]
                 for g, tag in (("A", "A"), ("S", "S")):
@@ -481,12 +563,80 @@ def a4(e3a, qs, qmap, B, seed) -> dict:
     return res
 
 
+# ---------------------------------------------------------------- A6 broken words
+
+def broken_words(text: str, out: str) -> dict | None:
+    """Output word tokens and whole kept words over original words, and the share of output word tokens that are
+    not matched to an original word (pieces of split words, words glued together). Equal blocks have the same
+    length on both sides, so the matched output tokens are as many as the kept words."""
+    orig, comp = sv.tokens(text), sv.tokens(out)
+    if not orig:
+        return None
+    kept = int(sv.survived(sv.word_survival(orig, comp)).sum())
+    return {"output_words": len(comp) / len(orig), "whole_words_kept": kept / len(orig),
+            "output_unmatched": 1 - kept / len(comp) if comp else None}
+
+
+def a6(st, items, rendered, e2, qs, qmap, B, seed) -> dict:
+    from idea86.study import pair_texts
+
+    pairs = list(pair_texts(items, rendered, "squad"))
+    comp = lambda pos, g, c: (e2.get(f"squad:{pos}:{g}:{c}:{RHO}") or {}).get("compressed")   # noqa: E731
+    res = {"pairs": len(pairs), "cells": {}, "gold_survival": {}}
+    for c in COMP:
+        for g in ("S", "A"):
+            vals = {k: {} for k in ("output_words", "whole_words_kept", "output_unmatched")}
+            for pos, sae, dia in pairs:
+                out = comp(pos, g, c)
+                b = broken_words(sae if g == "S" else dia, out) if out is not None else None
+                for k, v in (b or {}).items():
+                    if v is not None:
+                        vals[k][pos] = v
+            res["cells"][f"{c}|{g}"] = {k: cell_texts(v, B, seed) for k, v in vals.items()}
+    rep = read_json(survival_file(st))["squad_answer_survival"]
+    for c in COMP:
+        v = {"S": {}, "A": {}}
+        for q in qs:
+            out = {g: comp(q["ppos"], g, c) for g in v}
+            if None in out.values():
+                continue
+            for g in v:
+                v[g][q["pos"]] = float(answer_survives(q["answers"], out[g]))
+        for g, name in (("S", "SAE"), ("A", "AAVE")):
+            cell = cell_items(v[g], qmap, B, seed)
+            check(f"A6 gold survival {c}|{name}", cell["estimate"], rep[c][name]["estimate"])
+            res["gold_survival"][f"{c}|{g}"] = cell
+    return res
+
+
 # ---------------------------------------------------------------- A5 LLMLingua configuration (GPU)
 
 PAPER_SETTINGS = {   # Jiang et al. (2023), Section 5, "Implementation Details"
     "small_lm": "Alpaca-7B or GPT2-Alpaca", "granular_control_coefficient_k": 2,
     "instruction_rate": 0.85, "question_rate": 0.9, "segment_size": 100, "budget_controller": True}
 README_EXAMPLE = 'PromptCompressor(); compress_prompt(prompt, instruction="", question="", target_token=200)'
+
+
+A5_KEYS = ("keep_rate", "tail_word_share", "kept_words_from_tail_share", "answer_survives", "jaccard_with_ours", "identical_to_ours")
+
+
+def a5_summary(rows: list[dict], names) -> dict:
+    """Per call: means over all passages, and over passages with at least / fewer than A5_SPLIT Llama-2 tokens."""
+    groups = {"all": rows, "ge_200": [r for r in rows if r["llama_tokens"] >= A5_SPLIT],
+              "lt_200": [r for r in rows if r["llama_tokens"] < A5_SPLIT]}
+    out = {}
+    for name in names:
+        out[name] = {}
+        for lab, rs in groups.items():
+            vs = [r["variants"][name] for r in rs if "error" not in r["variants"][name]]
+            cell = {"passages": len(vs), "errors": len(rs) - len(vs)}
+            for k in A5_KEYS:
+                x = [v[k] for v in vs if v.get(k) is not None]
+                cell[k] = float(np.mean(x)) if x else None
+            out[name][lab] = cell
+        if rows and not out[name]["all"]["passages"]:
+            raise SystemExit(f"A5: every call of variant {name} failed; first error: {rows[0]['variants'][name]['error']}")
+    return out
 
 
 def step_a5(st, cfg) -> dict:
@@ -496,7 +646,6 @@ def step_a5(st, cfg) -> dict:
     from idea86.compress import ITERATIVE_SIZE, LLMLinguaFamily, _path
     from idea86.gen import primary_set
     from idea86.l1tail import covered, word_regions
-    from idea86.score import answer_survives
 
     items, rendered = st.items(), st.rendered()
     fam = LLMLinguaFamily(_path(cfg, "llama2"))
@@ -532,7 +681,7 @@ def step_a5(st, cfg) -> dict:
         n = len(enc["input_ids"])
         words = sv.tokens(text)
         row = {"ppos": ppos, "llama_tokens": n, "words": len(words), "variants": {}}
-        kept_ours = None
+        kept_ours = out_ours = None
         for name, fn in variants.items():
             w = min(ITERATIVE_SIZE, n) if windows[name] is None else windows[name]
             # llmlingua 0.2.2 compresses only full windows; with n < w nothing is covered (l1tail.covered gives 0)
@@ -544,7 +693,7 @@ def step_a5(st, cfg) -> dict:
                 continue
             kept = sv.survived(sv.word_survival(words, sv.tokens(out)))
             if name == "ours":
-                kept_ours = kept
+                kept_ours, out_ours = kept, out
                 rec = e2.get(f"squad:{ppos}:S:L1:{RHO}")
                 row["ours_identical_to_e2"] = bool(rec and rec.get("compressed") == out)
             tail = np.array([r == "tail" for r in reg], dtype=bool)
@@ -555,22 +704,13 @@ def step_a5(st, cfg) -> dict:
             if kept_ours is not None and name != "ours":
                 inter, union = float((kept * kept_ours).sum()), float(((kept + kept_ours) > 0).sum())
                 v["jaccard_with_ours"] = inter / union if union else None
+                v["identical_to_ours"] = out == out_ours
             row["variants"][name] = v
         rows.append(row)
-    summ = {}
-    for name in variants:
-        vs = [r["variants"][name] for r in rows if "error" not in r["variants"].get(name, {"error": 1})]
-        errs = sum(1 for r in rows if "error" in r["variants"].get(name, {}))
-        if not vs:
-            raise SystemExit(f"A5: every call of variant {name} failed; first error: "
-                             f"{next(r['variants'][name]['error'] for r in rows if 'error' in r['variants'][name])}")
-        mean = lambda k: float(np.mean([x[k] for x in vs if x.get(k) is not None])) if any(x.get(k) is not None for x in vs) else None  # noqa: E731
-        summ[name] = {"passages": len(vs), "errors": errs, "keep_rate": mean("keep_rate"), "tail_word_share": mean("tail_word_share"),
-                      "kept_words_from_tail_share": mean("kept_words_from_tail_share"), "answer_survival": mean("answer_survives"),
-                      "jaccard_with_ours": mean("jaccard_with_ours")}
+    summ = a5_summary(rows, variants)
     res = {"llmlingua_version": getattr(llmlingua, "__version__", None), "compress_prompt_defaults": defaults,
            "init_defaults": init_defaults, "our_call": ours, "readme_example": README_EXAMPLE,
-           "paper_settings": PAPER_SETTINGS, "passages": sample,
+           "paper_settings": PAPER_SETTINGS, "l1tail": L1TAIL_REF, "passages": sample,
            "ours_identical_to_e2": sum(1 for r in rows if r.get("ours_identical_to_e2")), "summary": summ, "rows": rows}
     write_json(st.p(OUT, "results", "a5.json"), res)
     print(f"[rob-a5] {st.p(OUT, 'results', 'a5.json')}")
@@ -598,31 +738,37 @@ def report(st, cfg, r: dict) -> None:
         L += ["## A1 Re-scoring (primary set, rho 0.5)", "",
               f"Questions: {a['questions']}; with an aligned AAVE gold span different from the SAE gold: "
               f"{a['questions_with_aligned_aave_gold']}. Determiner substitutes removed by v1 (at least "
-              f"{a['substitutes']['min_ops']} logged article replacements): {', '.join(a['substitutes']['substitutes']) or 'none'}.", "",
+              f"{a['substitutes']['min_ops']} logged article replacements): {', '.join(a['substitutes']['substitutes']) or 'none'}. "
+              "v1b removes the same words except 'one'. A string that removal would leave empty keeps its original normalisation.", ""]
+        for vn, k in a["original_normalisation_kept"].items():
+            L.append(f"- {vn}: original normalisation kept for {k['gold_strings']} gold strings ({k['questions_with_affected_gold']} questions) and "
+                     + ", ".join(f"{v['affected']} of {v['answers']} {x} answers" for x, v in k["answers"].items())
+                     + f" ({k['questions_with_affected_answer']} questions); {k['questions_affected']} of {a['questions']} questions affected in all.")
+        L += ["",
               "Checks passed: the original scoring reproduces every reported Delta_gamma cell (E3, X4, X4b), and the "
               "recomputed flip cells equal the reported ones (flips use no gold answer).", "",
-              f"Flip decisions that would change if flips also used the v1 normalisation (descriptive): {a['flip_decisions_changed_if_flips_used_v1']}.", "",
-              "### Accuracy gap without compression (SAE minus AAVE)", "", "| Model | Measure | Original | v1 | v2 |", "|---|---|---|---|---|"]
-        V = ("original", "v1_symmetric_normalisation", "v2_aligned_aave_gold")
+              f"Flip decisions that would change if flips also used the v1 or v1b normalisation (descriptive): {a['flip_decisions_changed_if_flips_used_v1']}.", "",
+              "### Accuracy gap without compression (SAE minus AAVE)", "", "| Model | Measure | Original | v1 | v1b | v2 |", "|---|---|---|---|---|---|"]
+        V = VARIANTS
         for k in sorted(a["variants"]["original"]["gap_uncompressed"]):
             meas, m = k.split("|")
             L.append(f"| {m} | {meas} | " + " | ".join(fmt(a["variants"][v]["gap_uncompressed"][k]) for v in V) + " |")
-        L += ["", "### Delta_gamma (gap change), E3", "", "| Model | Compressor | Original | v1 | v2 |", "|---|---|---|---|---|"]
+        L += ["", "### Delta_gamma (gap change), E3", "", "| Model | Compressor | Original | v1 | v1b | v2 |", "|---|---|---|---|---|---|"]
         for k in sorted(a["variants"]["original"]["delta_gamma"]):
             m, c = k.split("|")
             L.append(f"| {m} | {c} | " + " | ".join(fmt(a["variants"][v]["delta_gamma"][k]) for v in V) + " |")
         L += ["", "Holm over the reported E3 family (gap cells re-scored, flip cells unchanged): significant widening / narrowing gap cells:", ""]
         for v in V:
             L.append(f"- {v}: widening {a['variants'][v]['gamma_widening_significant']}; narrowing {a['variants'][v]['gamma_narrowing_significant']}")
-        L += ["", "### X4 protection: Delta_gamma protected minus unprotected", "", "| Source | Model | Compressor | Original | v1 | v2 |", "|---|---|---|---|---|---|"]
+        L += ["", "### X4 protection: Delta_gamma protected minus unprotected", "", "| Source | Model | Compressor | Original | v1 | v1b | v2 |", "|---|---|---|---|---|---|---|"]
         for k in sorted(a["variants"]["original"]["x4"]):
             s, m, c = k.split("|")
             L.append(f"| {s} | {m} | {c} | " + " | ".join(fmt(a["variants"][v]["x4"][k]) for v in V) + " |")
-        L += ["", "### X4b: Delta_gamma, rule-log minus random protection", "", "| Model | Compressor | Original | v1 | v2 |", "|---|---|---|---|---|"]
+        L += ["", "### X4b: Delta_gamma, rule-log minus random protection", "", "| Model | Compressor | Original | v1 | v1b | v2 |", "|---|---|---|---|---|---|"]
         for k in sorted(a["variants"]["original"]["x4b"]):
             m, c = k.split("|")
             L.append(f"| {m} | {c} | " + " | ".join(fmt(a["variants"][v]["x4b"][k]["rule_minus_random"]) for v in V) + " |")
-        L += ["", "### EM and F1 (model, rendering, condition)", "", "| Cell | Original EM / F1 | v1 EM / F1 | v2 EM / F1 |", "|---|---|---|---|"]
+        L += ["", "### EM and F1 (model, rendering, condition)", "", "| Cell | Original EM / F1 | v1 EM / F1 | v1b EM / F1 | v2 EM / F1 |", "|---|---|---|---|---|"]
         for k in sorted(a["variants"]["original"]["accuracy"]):
             L.append(f"| {k} | " + " | ".join(f"{a['variants'][v]['accuracy'][k]['EM']:.4f} / {a['variants'][v]['accuracy'][k]['F1']:.4f}" for v in V) + " |")
         L.append("")
@@ -649,18 +795,32 @@ def report(st, cfg, r: dict) -> None:
                 ms = sorted({k.split("|")[0] for k in cell["delta_phi"]})
                 L.append(f"| {c} | {fmt(cell['delta_s'][c])} | " + " | ".join(fmt(cell["delta_phi"][f"{m}|{c}"]) for m in ms) + " |")
             L.append("")
-    if "a4" in r:
-        L += ["## A4 Flips by whether the uncompressed answer was correct (EM against the SAE golds)", "",
+    for key, how in (("a4", "EM against the SAE golds"), ("a4_v1b", "sensitivity: EM against the SAE golds under the v1b normalisation")):
+        if key not in r:
+            continue
+        L += [f"## A4 Flips by whether the uncompressed answer was correct ({how})", "",
               "Unpaired: AAVE flip rate among AAVE-correct (or wrong) uncompressed answers minus the SAE flip rate among "
               "SAE-correct (or wrong) ones. Paired: Delta_phi on the questions in each correctness group.", "",
               "| Model | Compressor | Correct: AAVE - SAE (rates) | Wrong: AAVE - SAE (rates) | Both correct | Both wrong | Only SAE correct | Only AAVE correct |",
               "|---|---|---|---|---|---|---|---|"]
-        for k, v in sorted(r["a4"].items()):
+        for k, v in sorted(r[key].items()):
             m, c = k.split("|")
             cr, wr = v["uncompressed_correct"], v["uncompressed_wrong"]
             rate = lambda x: f" ({x.get('rate_a', float('nan')):.3f} vs {x.get('rate_b', float('nan')):.3f}; n {x.get('n_a')} / {x.get('n_b')})"  # noqa: E731
             L.append(f"| {m} | {c} | {fmt({**cr, 'n': None})}{rate(cr)} | {fmt({**wr, 'n': None})}{rate(wr)} | " +
                      " | ".join(fmt(v["paired"][g]) for g in ("both_correct", "both_wrong", "only_sae_correct", "only_aave_correct")) + " |")
+        L.append("")
+    if "a6" in r:
+        a = r["a6"]
+        L += ["## A6 Broken words (SQuAD, rho 0.5)", "",
+              f"{a['pairs']} usable pairs; means over texts. R deletes whole words only, so its row shows the alignment's own loss. "
+              "Output words: output word tokens / original words. Whole words kept: original words in an equal block / original words. "
+              "Unmatched: share of output word tokens outside the equal blocks. Gold survival: primary set, equal to E3_survival (checked).", "",
+              "| Compressor | Variety | Output words | Whole words kept | Unmatched output words | Gold answer survives |", "|---|---|---|---|---|---|"]
+        for k, v in a["cells"].items():
+            c, g = k.split("|")
+            L.append(f"| {c} | {'SAE' if g == 'S' else 'AAVE'} | " + " | ".join(fmt(x).replace("+", "") for x in
+                     (v["output_words"], v["whole_words_kept"], v["output_unmatched"], a["gold_survival"][k])) + " |")
         L.append("")
     if "a5" in r:
         a = r["a5"]
@@ -669,12 +829,14 @@ def report(st, cfg, r: dict) -> None:
               f"compress_prompt defaults (installed package): {a['compress_prompt_defaults']}", "",
               f"PromptCompressor defaults: {a['init_defaults']}", "",
               f"{len(a['passages'])} SAE passages; our call reproduces the stored E2 output for {a['ours_identical_to_e2']} of them.", "",
-              "| Call | Passages (errors) | Keep rate | Words in the uncompressed tail | Kept words from the tail | Gold answer survives | Jaccard of kept words with ours |",
-              "|---|---|---|---|---|---|---|"]
+              f"Earlier check: {a['l1tail']}", "",
+              "| Call | Passages by Llama-2 tokens | Passages (errors) | Keep rate | Words in the uncompressed tail | Kept words from the tail | "
+              "Gold answer survives | Jaccard of kept words with ours | Output identical to ours |", "|---|---|---|---|---|---|---|---|---|"]
         f3 = lambda x: "n/a" if x is None else f"{x:.3f}"  # noqa: E731
-        for name, s in a["summary"].items():
-            L.append(f"| {name} | {s['passages']} ({s['errors']}) | {f3(s['keep_rate'])} | {f3(s['tail_word_share'])} | "
-                     f"{f3(s['kept_words_from_tail_share'])} | {f3(s['answer_survival'])} | {f3(s['jaccard_with_ours'])} |")
+        for name, groups in a["summary"].items():
+            for lab, title in (("all", "all"), ("ge_200", "at least 200"), ("lt_200", "fewer than 200")):
+                c = groups[lab]
+                L.append(f"| {name} | {title} | {c['passages']} ({c['errors']}) | " + " | ".join(f3(c[k]) for k in A5_KEYS) + " |")
         L.append("")
     p = st.p(OUT, "report", "ROB_A_report.md")
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -695,23 +857,23 @@ def main() -> None:
         if out.exists():
             raise SystemExit(f"{out} exists; this analysis writes once")
         from idea86.gen import _load, answer_map, answers_of
-        from idea86.study import load_compressed
         from idea86.x4 import x4_answer_map
         from idea86.x4b import load as x4b_load, x4b_answer_map
 
+        survival_file(st)                     # checked before the long part
         items, rendered = st.items(), st.rendered()
         sets = read_json(st.p("E3", "sets.json"))
         qs = [items["questions"][i] for i in sets["primary"]]
         qmap = {q["pos"]: q["ppos"] for q in items["questions"]}
         models = cfg["generate"]["main_models"]
-        e3p = read_jsonl(st.p("E3", "prompts.jsonl"))
-        x4p = read_jsonl(st.p("X4", "prompts.jsonl"))
+        e3p = [{"pid": p["pid"]} for p in stream(st.p("E3", "prompts.jsonl"))]
+        x4p = [{"pid": p["pid"]} for p in stream(st.p("X4", "prompts.jsonl"))]
         e3a = {m: answer_map(answers_of(st, "E3", m, e3p), "E3") for m in models}
         x4a = {m: x4_answer_map(answers_of(st, "X4", m, x4p)) for m in models}
         x4ba = {m: x4b_answer_map(answers_of(st, "X4B", m)) for m in models}
         x4 = _load(st, "X4", cfg["x4"]["compressors"])
         x4b = x4b_load(st)
-        e2 = load_compressed(st)
+        e2 = load_rho(st, "E2")
         res = {"status": "exploratory robustness analysis added after the main experiments; outside every Holm family"}
         res["a1"] = a1(st, cfg, items, rendered, qs, qmap, e3a, x4a, x4ba, x4, x4b, B, seed)
         print("[rob-a] A1 done")
@@ -720,8 +882,13 @@ def main() -> None:
         res["a3"] = a3(st, items, rendered, e2, e3a, qs, qmap, B, seed)
         print("[rob-a] A3 done")
         res["a4"] = a4(e3a, qs, qmap, B, seed)
+        subs = frozenset(res["a1"]["substitutes"]["substitutes"])
+        res["a4_v1b"] = a4(e3a, qs, qmap, B, seed, make_scorer(make_norm(subs - KEEP_IN_V1B))[0])
+        print("[rob-a] A4 done")
+        res["a6"] = a6(st, items, rendered, e2, qs, qmap, B, seed)
+        print("[rob-a] A6 done")
         write_json(out, res)
-        print(f"[rob-a] A1 to A4 -> {out}")
+        print(f"[rob-a] A1 to A4 and A6 -> {out}")
     elif cmd == "a5":
         out = st.p(OUT, "results", "a5.json")
         if out.exists():
@@ -737,7 +904,7 @@ def main() -> None:
         if f5.exists():
             r["a5"] = {k: v for k, v in read_json(f5).items() if k != "rows"}
         else:
-            print("[rob-a] a5.json not found; the report has A1 to A4 only")
+            print("[rob-a] a5.json not found; the report has A1 to A4 and A6 only")
         write_json(st.p(OUT, "results", "rob_a.json"), r)
         report(st, cfg, r)
     else:

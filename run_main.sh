@@ -57,10 +57,10 @@
 #   x5m              X5_E5a (exploratory): E5a scorers on the X5 rendered tweets (GPU arrays L1 4, L2 1, SC 4;
 #                    x5m-shard <S> <i> re-runs one); then x5m-analyze (also the tie-averaged E5a Spearman)
 #   --- robustness analyses (exploratory, added after the main experiments; decisions log 7 Dec 2026) ---
-#   rob-a            A1-A4 from saved outputs on the login node (env-stats); rob-a-slurm: the same as one CPU job
+#   rob-a            A1-A4 and A6 from saved outputs on the login node (one core, low priority; env-stats); rob-a-slurm: one CPU job
 #   rob-a5           A5: LLMLingua configuration check on 100 SAE passages (1 GPU task, env-compress)
-#   rob-a-report     merge A1-A4 and A5 into runs/ROB_A/results/rob_a.json and the report
-#   rob-b-prepare    B1: random deletion matched to L1 and SC (SQuAD, ReDial) and the prompts (env-stats)
+#   rob-a-report     merge A1-A4, A6 and A5 into runs/ROB_A/results/rob_a.json and the report
+#   rob-b-prepare    B1: random deletion matched to L1 (words, whole words) and SC (SQuAD, ReDial) and the prompts (env-stats)
 #   rob-b-gen [SET] [MODEL...]  B1 answers (GPU arrays; SET squad|redial, default both; models M1-M4)
 #   rob-b-gen-shard <SET> <MODEL> <i>  re-submit one B1 generation task (it resumes where it stopped)
 #   rob-b-analyze    B1: each compressor minus its matched random deletion
@@ -288,12 +288,12 @@ case "$step" in
             j=$(script_gpu_array "ix_X5E5a_$s" "$i" "$(envof "$s")" scripts/exploratory/x5_mechanism.py score --scorer "$s" --nshards "$n")
             echo "submitted X5_E5a $s shard $i: job $j" ;;
   x5m-analyze) ( act stats; python scripts/exploratory/x5_mechanism.py analyze ) ;;
-  rob-a)    ( act stats; python scripts/exploratory/robustness_a.py cpu ) ;;
+  rob-a)    ( act stats; export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1; nice -n 10 python scripts/exploratory/robustness_a.py cpu ) ;;
   rob-a-slurm) [ -n "${CPU_PARTITION:-}" ] || { echo "cluster.env: CPU_PARTITION is required"; exit 1; }
             m="${MODULES_stats:-${MODULES:-}}"
-            j=$(sbatch --parsable --job-name ix_ROBA --partition "$CPU_PARTITION" --cpus-per-task 4 --mem 48G --time 06:00:00 $(qos) \
+            j=$(sbatch --parsable --job-name ix_ROBA --partition "$CPU_PARTITION" --cpus-per-task 1 --mem 8G --time 01:00:00 $(qos) \
                   --output "logs/%x_%j.out" --wrap "cd '$HERE' && source cluster.env && ${m:+module load $m &&} source '$ENV_ROOT/env-stats/bin/activate' && export IDEA86_CONFIG=configs/main.yaml && python scripts/exploratory/robustness_a.py cpu")
-            echo "submitted A1-A4 as CPU job $j; when done: ./run_main.sh rob-a5 (if not yet), then ./run_main.sh rob-a-report" ;;
+            echo "submitted A1-A4 and A6 as CPU job $j; when done: ./run_main.sh rob-a5 (if not yet), then ./run_main.sh rob-a-report" ;;
   rob-a5)   j=$(script_gpu_array ix_ROBA5 0 compress scripts/exploratory/robustness_a.py a5)
             echo "submitted A5: job $j; when done: ./run_main.sh rob-a-report" ;;
   rob-a-report) ( act stats; python scripts/exploratory/robustness_a.py report ) ;;
