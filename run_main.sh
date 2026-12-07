@@ -60,6 +60,7 @@
 #   rob-a            A1-A4 and A6 from saved outputs on the login node (one core, low priority; env-stats); rob-a-slurm: one CPU job
 #   rob-a5           A5: LLMLingua configuration check on 100 SAE passages (1 GPU task, env-compress)
 #   rob-a-report     merge A1-A4, A6 and A5 into runs/ROB_A/results/rob_a.json and the report
+#   rob-a7           A7: Delta_s with partial words counted as kept, same tweets and ReDial (login node, one core; env-stats)
 #   rob-b-prepare    B1: random deletion matched to L1 (words, whole words) and SC (SQuAD, ReDial) and the prompts (env-stats)
 #   rob-b-gen [SET] [MODEL...]  B1 answers (GPU arrays; SET squad|redial, default both; models M1-M4)
 #   rob-b-gen-shard <SET> <MODEL> <i>  re-submit one B1 generation task (it resumes where it stopped)
@@ -297,6 +298,7 @@ case "$step" in
   rob-a5)   j=$(script_gpu_array ix_ROBA5 0 compress scripts/exploratory/robustness_a.py a5)
             echo "submitted A5: job $j; when done: ./run_main.sh rob-a-report" ;;
   rob-a-report) ( act stats; python scripts/exploratory/robustness_a.py report ) ;;
+  rob-a7)   ( act stats; export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1; nice -n 10 python scripts/exploratory/robustness_a.py a7 ) ;;
   rob-b-prepare) ( act stats; python scripts/exploratory/robustness_b.py prepare ) ;;
   rob-b-gen) if [ "${ARGS[0]:-}" = squad ] || [ "${ARGS[0]:-}" = redial ]; then sets="${ARGS[0]}"; models="${ARGS[*]:1}"
             else sets="squad redial"; models="${ARGS[*]:-}"; fi
@@ -314,5 +316,5 @@ case "$step" in
             j=$(script_gpu_array "ix_ROBB_${set}_$m" "$i" gen scripts/exploratory/robustness_b.py generate "$set" "$m" "$n")
             echo "submitted B1 $set $m shard $i: job $j" ;;
   rob-b-analyze) ( act stats; python scripts/exploratory/robustness_b.py analyze ) ;;
-  *) sed -n '2,67p' "$0"; exit 1 ;;
+  *) sed -n '2,68p' "$0"; exit 1 ;;
 esac

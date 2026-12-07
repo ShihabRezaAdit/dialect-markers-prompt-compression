@@ -232,3 +232,78 @@ def test_squad_levels_use_the_common_question_set():
     assert lv["cells"]["M1|A|RL1W"]["F1"]["estimate"] == 1.0
     assert lv["f1_minus_random"]["M1|A|L1-RL1W"]["estimate"] == -1.0
     assert lv["gold_survival"]["A|L1"]["estimate"] == 0.0 and lv["gold_survival"]["S|U"]["estimate"] == 1.0
+
+
+# ---------------------------------------------------------------- A7 partial words counted as kept
+
+def test_a7_two_rules_on_a_broken_word():
+    sae, dia = sv.tokens("he walked home today"), sv.tokens("he walk home today")
+    ops = sv.diff_ops(sae, dia)
+    s_status = sv.word_survival(sae, sv.tokens("he walk ed home"))    # the SAE word is split: partial
+    d_status = sv.word_survival(dia, sv.tokens("he walk home"))       # the dialect word is whole: kept
+    v = RA.two_rules(ops, s_status, d_status)
+    assert v == {"original": 1.0, "partial_kept": 0.0}
+    same = sv.diff_ops(sae, sae)
+    assert RA.two_rules(same, s_status, s_status) is None             # no replace op
+
+
+def test_a7_check_cell_stops_on_any_difference():
+    ok = {"estimate": 0.1, "ci95": [0.0, 0.2]}
+    RA.check_cell("x", ok, dict(ok), 5, 5)
+    for got, want, n in ((ok, None, 5), (ok, {**ok, "estimate": 0.11}, 5), (ok, {**ok, "ci95": [0.0, 0.21]}, 5), (ok, dict(ok), 6)):
+        try:
+            RA.check_cell("x", got, want, 5, n)
+        except SystemExit:
+            continue
+        raise AssertionError("a cell that differs from the reported one must stop the analysis")
+
+
+def _a7_study(tmp):
+    """The synthetic study with E2, X5 and a small ReDial retention result from the package's own analyses."""
+    from idea86 import e6, x5
+    from idea86.compress import record
+    from idea86.study import Study
+    cfg = fake_study.make(tmp)
+    fake_study.run_all(cfg)
+    fake_study.make_x5(cfg)
+    st = Study(cfg)
+    x5.analyze(st)
+    head = ("Given a mathematics problem, determine the answer. Simplify your answer as much as possible and encode the final "
+            "answer in <answer></answer> (e.g., <answer>1</answer>).\nQuestion: ")
+    aave = "Bet, so here's whatsup. Youn finna get a math problem, ok.\nQuestion: "
+    pairs = [{"task": "math", "row": i, "pos": i, "answer": "1", "S": f"{head}{fake_study.SAE[i % 2]} {i}\nAnswer:",
+              "A": f"{aave}{fake_study.AAE[i % 2]} {i}\nAnswer:"} for i in range(12)]
+    C.write_json(st.p("E6", "items.json"), {"pairs": pairs})
+    for c in RA.COMP:
+        rows = [{**j, "job_id": j["job_id"].replace(":L2:", f":{c}:"), "compressor": c} for j in e6.compress_jobs(pairs, cfg) if j["compressor"] == "L2"]
+        C.write_jsonl(st.p("E6", "compress", f"{c}.jsonl"),
+                      [record(j, {"compressed_prompt": fake_study.fake_compress(j["text"], c, j["rho"])}, 0.0) for j in rows])
+    C.write_json(st.p("E6", "results", "e6.json"), {"retention": e6.retention(pairs, e6.load_comp(st), cfg)})
+    return cfg, st
+
+
+def test_a7_reproduces_the_reported_cells_and_stops_otherwise():
+    with tempfile.TemporaryDirectory() as t:
+        cfg, st = _a7_study(t)
+        res = RA.a7(st, cfg, 50, 86)
+        assert set(res["same_tweets"]) == {f"{c}|{r}" for c in RA.COMP for r in cfg["compress"]["rates"]}
+        assert set(res["redial"]) == set(RA.COMP) and res["redial"]["L1"]["partial_kept"]["n"] == 12
+        for v in res["same_tweets"].values():
+            assert v["original"]["n"] == v["partial_kept"]["n"]
+        RA.a7_report(st, cfg, res)
+        assert "ReDial" in st.p("ROB_A", "report", "ROB_A7_report.md").read_text(encoding="utf-8")
+        assert sorted(p.name for p in st.p("ROB_A").rglob("*") if p.is_file()) == ["ROB_A7_report.md"]
+        files = {("X5", "results", "x5.json"): lambda d: d["cells"]["L1|0.33"]["rendered"],
+                 ("E6", "results", "e6.json"): lambda d: d["retention"]["SC|0.5|all"]["delta_s"],
+                 ("E2", "results", "retention.json"): lambda d: d["partial_kept"]["tweets|R|0.5"]}
+        for parts, cell in files.items():
+            good = C.read_json(st.p(*parts))
+            bad = C.read_json(st.p(*parts))
+            cell(bad)["estimate"] += 0.001
+            C.write_json(st.p(*parts), bad)
+            try:
+                RA.a7(st, cfg, 50, 86)
+            except SystemExit:
+                C.write_json(st.p(*parts), good)
+                continue
+            raise AssertionError(f"A7 must stop when {parts} is not reproduced")

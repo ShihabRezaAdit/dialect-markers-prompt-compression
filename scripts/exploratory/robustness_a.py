@@ -38,6 +38,11 @@ or generation except A5, which re-compresses 100 SAE SQuAD passages with LLMLing
       output word tokens outside the equal blocks of the alignment. R only deletes whole words, so its values show
       the alignment's own loss. Also gold-answer survival on the primary set (checked against E3_survival).
 
+  A7  (added after part A and E2's saved partial-word cells had been seen, before A7 ran) Delta_s with partial words
+      counted as kept, next to the original rule, L1, L2, SC and R: natural and rendered AAE on the same tweets (X5)
+      at every keep rate, with rendered minus natural paired by tweet; and ReDial (E6) at 0.5. Stops unless the
+      original rule reproduces x5.json and e6.json, and the partial rule reproduces E2's partial_kept cells.
+
 Reads only (runs/ROB_A/ is the only folder written):
   configs/main.yaml; runs/E1/items.json, runs/E1/render/rendered.json,
   runs/E1/audit/labels_e1_audit.jsonl, runs/E1/audit/annotator_B/labels_e1_audit_B.jsonl;
@@ -46,12 +51,14 @@ Reads only (runs/ROB_A/ is the only folder written):
   runs/X4/compress/*.jsonl, runs/X4/prompts.jsonl, runs/X4/gen/<M1..M4>/, runs/X4/results/x4.json;
   runs/X4B/compress/*.jsonl, runs/X4B/gen/<M1..M4>/, runs/X4B/results/x4b.json;
   runs/X5/render/rendered.json, runs/X5/compress/{L1,L2,SC,R}.jsonl; E3_survival's answer_survival.json
-Writes: runs/ROB_A/results/{a1_a4.json,a5.json,rob_a.json}, runs/ROB_A/report/ROB_A_report.md
+  A7 also: runs/X5/results/x5.json; runs/E6/items.json, runs/E6/compress/*.jsonl, runs/E6/results/e6.json
+Writes: runs/ROB_A/results/{a1_a4.json,a5.json,rob_a.json,a7.json}, runs/ROB_A/report/{ROB_A_report.md,ROB_A7_report.md}
 
 Run from the repository root:
   python scripts/exploratory/robustness_a.py cpu      (env-stats; A1 to A4, A6)
   python scripts/exploratory/robustness_a.py a5       (env-compress, one GPU; A5)
   python scripts/exploratory/robustness_a.py report   (env-stats; merges both into rob_a.json and the report)
+  python scripts/exploratory/robustness_a.py a7       (env-stats; A7, its own json and report)
 """
 import json
 import sys
@@ -717,6 +724,148 @@ def step_a5(st, cfg) -> dict:
     return res
 
 
+# ---------------------------------------------------------------- A7 partial words counted as kept
+
+RULES = ("original", "partial_kept")
+
+
+def two_rules(ops, sae_status, dia_status) -> dict | None:
+    """Delta_s of one pair under both rules (survival.paired_span_delta); None without a replace op."""
+    v = {r: sv.paired_span_delta(ops, sae_status, dia_status, partial_as_kept=r == "partial_kept") for r in RULES}
+    return None if v["original"] is None else v
+
+
+def check_cell(name: str, got: dict, want: dict | None, n_got=None, n_want=None) -> None:
+    """Estimate, interval and number of texts must equal the reported cell."""
+    if not want or want.get("estimate") is None or not want.get("ci95"):
+        raise SystemExit(f"A7 {name}: no reported cell to check against; stopping")
+    check(f"A7 {name}", got["estimate"], want["estimate"])
+    for k in (0, 1):
+        check(f"A7 {name} interval", got["ci95"][k], want["ci95"][k])
+    if n_got != n_want:
+        raise SystemExit(f"A7 {name}: recomputed n {n_got} != reported {n_want}; stopping")
+
+
+def ordered_cell(values, B: int, seed: int) -> dict:
+    v = np.array(list(values), dtype=float)
+    est, draws = S.bootstrap(S.mean_stat(v), len(v), B, seed)
+    return {"estimate": est, "ci95": S.percentile_ci(draws, 0.95), "n": len(v)}
+
+
+def a7(st, cfg, B, seed) -> dict:
+    from idea86 import e6
+    from idea86.study import pair_texts
+    from idea86.x5 import RENDERING, _paired, rendered_tweets
+
+    rep_x5 = read_json(st.p("X5", "results", "x5.json"))["cells"]
+    rep_e6 = read_json(st.p("E6", "results", "e6.json"))["retention"]
+    rep_pk = read_json(st.p("E2", "results", "retention.json"))["partial_kept"]
+    rates = cfg["compress"]["rates"]
+    items, rendered = st.items(), st.rendered()
+    status = lambda toks, out: sv.word_survival(toks, sv.tokens(out))   # noqa: E731
+
+    # tweets: every natural pair (E2) and, where the rendering is usable, the rendered one (X5)
+    comp = {r["job_id"]: r.get("compressed") for exp in ("E2", "X5") for c in COMP
+            for r in stream(st.p(exp, "compress", f"{c}.jsonl")) if r["rho"] in rates
+            and (exp == "X5" or r["corpus"] == "tweets" or r["rho"] == RHO)}
+    rt = rendered_tweets(st)
+    nat = {(c, rho, r): {} for c in COMP for rho in rates for r in RULES}
+    ren = {k: {} for k in nat}
+    for t in items["tweets"]:
+        p, sae = t["pos"], sv.tokens(t["sae"])
+        sides = [(nat, "AAE", sv.tokens(t["aae"]))] + ([(ren, RENDERING, sv.tokens(rt[p]))] if p in rt else [])
+        sides = [(d, g, dt_, ops) for d, g, dt_ in sides for ops in [sv.diff_ops(sae, dt_)] if any(o.tag == "replace" for o in ops)]
+        if not sides:
+            continue
+        for rho in rates:
+            for c in COMP:
+                cs = comp.get(f"tweets:{p}:SAE:{c}:{rho}")
+                if cs is None:
+                    continue
+                s_status = status(sae, cs)
+                for d, g, dt_, ops in sides:
+                    cd = comp.get(f"tweets:{p}:{g}:{c}:{rho}")
+                    v = two_rules(ops, s_status, status(dt_, cd)) if cd is not None else None
+                    if v is not None:
+                        for r in RULES:
+                            d[(c, rho, r)][p] = v[r]
+    res = {"status": "exploratory; added after part A and E2's saved partial-word cells had been seen, before A7 ran; outside every Holm family",
+           "same_tweets": {}, "redial": {}, "full_sets_0.5": {}}
+    # checks on the full sets first: E2 partial_kept, natural tweets and SQuAD
+    sq = {c: {} for c in COMP}
+    for pos, stext, dtext in pair_texts(items, rendered, "squad"):
+        sae, dia = sv.tokens(stext), sv.tokens(dtext)
+        ops = sv.diff_ops(sae, dia)
+        for c in COMP:
+            cs, cd = comp.get(f"squad:{pos}:S:{c}:{RHO}"), comp.get(f"squad:{pos}:A:{c}:{RHO}")
+            v = two_rules(ops, status(sae, cs), status(dia, cd)) if cs is not None and cd is not None else None
+            if v is not None:
+                sq[c][pos] = v
+    for c in COMP:
+        for corpus, vals in (("squad", {r: {p: v[r] for p, v in sq[c].items()} for r in RULES}),
+                             ("tweets", {r: {p: v for p, v in nat[(c, RHO, r)].items()} for r in RULES})):
+            cells = {r: cell_texts(vals[r], B, seed) for r in RULES}
+            want = rep_pk.get(f"{corpus}|{c}|{RHO}")
+            check_cell(f"E2 partial_kept {corpus}|{c}", cells["partial_kept"], want, cells["partial_kept"]["n"], (want or {}).get("n"))
+            res["full_sets_0.5"][f"{corpus}|{c}"] = cells
+    # same tweets: natural and rendered, paired by tweet (X5's own function)
+    for rho in rates:
+        for c in COMP:
+            cells = {r: _paired(nat[(c, rho, r)], ren[(c, rho, r)], B, seed) for r in RULES}
+            want = rep_x5.get(f"{c}|{rho}", {})
+            for k in ("natural", "rendered", "rendered_minus_natural"):
+                check_cell(f"X5 {c}|{rho} {k}", cells["original"][k], want.get(k), cells["original"]["n"], want.get("n"))
+            res["same_tweets"][f"{c}|{rho}"] = cells
+    # ReDial problem text
+    pairs, rc = e6.items(st), e6.load_comp(st)
+    rd = {(c, r): [] for c in COMP for r in RULES}
+    for p in pairs:
+        sae, dia = sv.tokens(e6.problem_text(p, "S")), sv.tokens(e6.problem_text(p, "A"))
+        ops = sv.diff_ops(sae, dia)
+        for c in COMP:
+            cs, cd = (e6.compressed_problem(p, g, c, RHO, rc) for g in e6.FORMS)
+            v = two_rules(ops, status(sae, cs), status(dia, cd)) if cs is not None and cd is not None else None
+            if v is not None:
+                for r in RULES:
+                    rd[(c, r)].append(v[r])
+    for c in COMP:
+        cells = {r: ordered_cell(rd[(c, r)], B, seed) for r in RULES}
+        want = rep_e6.get(f"{c}|{RHO}|all", {}).get("delta_s")
+        check_cell(f"E6 {c}", cells["original"], want, cells["original"]["n"], (want or {}).get("n"))
+        res["redial"][c] = cells
+    return res
+
+
+def a7_report(st, cfg, res: dict) -> None:
+    f = lambda x: f"{x['estimate']:+.4f} [{x['ci95'][0]:+.4f}, {x['ci95'][1]:+.4f}]"   # noqa: E731
+    L = ["# Robustness analysis A7: Delta_s with partial words counted as kept (exploratory)", "",
+         "Added after part A and E2's saved partial-word cells had been seen, before A7 ran; outside every Holm family.", "",
+         f"Config SHA-256: `{cfg.hash}`. Bootstrap: {cfg['stats']['bootstrap_resamples']} resamples, seed {cfg['stats']['bootstrap_seed']}; "
+         "tweets, passages or ReDial pairs resampled. Estimates on the 0-1 scale (x100 for points).", "",
+         "Original: a word is kept only if it survives whole. Partial kept: a word also counts as kept if an output word in the same "
+         "replaced block contains it or is contained in it (survival.word_survival). The partial rule is lenient: it can credit a word "
+         "found by chance inside another output word.", "",
+         "Checked: the original rule equals x5.json and e6.json, and the partial rule equals E2's partial_kept cells (estimate, interval, n).", "",
+         "## Same tweets, natural and rendered AAE", "",
+         "| Compressor | Rate | Tweets | Rule | Natural | Rendered | Rendered minus natural |", "|---|---|---|---|---|---|---|"]
+    for k, v in res["same_tweets"].items():
+        c, rho = k.split("|")
+        for r in RULES:
+            x = v[r]
+            L.append(f"| {c} | {rho} | {x['n']} | {r} | {f(x['natural'])} | {f(x['rendered'])} | {f(x['rendered_minus_natural'])} |")
+    L += ["", "## ReDial, keep rate 0.5", "", "| Compressor | Pairs | Original | Partial kept |", "|---|---|---|---|"]
+    for c, v in res["redial"].items():
+        L.append(f"| {c} | {v['original']['n']} | {f(v['original'])} | {f(v['partial_kept'])} |")
+    L += ["", "## Full sets at keep rate 0.5 (E2, for reference)", "", "| Corpus | Compressor | Texts | Original | Partial kept |", "|---|---|---|---|---|"]
+    for k, v in res["full_sets_0.5"].items():
+        corpus, c = k.split("|")
+        L.append(f"| {corpus} | {c} | {v['original']['n']} | {f(v['original'])} | {f(v['partial_kept'])} |")
+    p = st.p(OUT, "report", "ROB_A7_report.md")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("\n".join(L) + "\n", encoding="utf-8")
+    print(f"[rob-a7] report -> {p}")
+
+
 # ---------------------------------------------------------------- report
 
 def fmt(c) -> str:
@@ -907,8 +1056,16 @@ def main() -> None:
             print("[rob-a] a5.json not found; the report has A1 to A4 and A6 only")
         write_json(st.p(OUT, "results", "rob_a.json"), r)
         report(st, cfg, r)
+    elif cmd == "a7":
+        out = st.p(OUT, "results", "a7.json")
+        if out.exists():
+            raise SystemExit(f"{out} exists; this analysis writes once")
+        res = a7(st, cfg, B, seed)
+        write_json(out, res)
+        print(f"[rob-a7] checks passed; A7 -> {out}")
+        a7_report(st, cfg, res)
     else:
-        raise SystemExit("usage: robustness_a.py cpu | a5 | report")
+        raise SystemExit("usage: robustness_a.py cpu | a5 | report | a7")
 
 
 if __name__ == "__main__":
