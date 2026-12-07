@@ -91,7 +91,7 @@ AAE on the same 14,980 tweets beside it, and adds the tie-averaged Spearman corr
 
 ## E1 audit agreement (decisions log, 4 December 2026)
 
-`python scripts/e1_agreement.py` (env-stats, after the re-label import): the project lead's original labels against
-the re-label (20 pairs) and against the second annotator (150 pairs); per label agreement, Cohen's kappa, Gwet's AC1,
+`python scripts/e1_agreement.py [--out FOLDER]` (env-stats, after the re-label import): annotator 1's original labels
+against annotator 1's re-label (20 pairs) and against annotator 2 (150 pairs), both independent volunteer annotators; per label agreement, Cohen's kappa, Gwet's AC1,
 linear-weighted kappa for FLUENCY, YES rates with Wilson intervals -> `runs/E1_agreement/`. Read-only; the original
 labels stay the primary audit.

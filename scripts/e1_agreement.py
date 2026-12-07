@@ -1,9 +1,9 @@
 """E1 audit agreement (decisions log, 4 December 2026: second annotator; descriptive, gates no data).
 
-Two comparisons, both on the project lead's original first-pass labels (A), which stay the primary audit and are
-never changed; no adjudication:
-  (1) intra-rater: A against the project lead's re-label (R) on the 20 re-labeled pairs;
-  (2) inter-rater: A against the second annotator (B) on all 150 pairs.
+Two comparisons, both on annotator 1's original first-pass labels (A), which stay the primary audit and are never
+changed; no adjudication. Annotators 1 and 2 are independent volunteers (decisions log: correction of fact, 6 December 2026):
+  (1) intra-rater: A against annotator 1's re-label (R) on the 20 re-labeled pairs;
+  (2) inter-rater: A against annotator 2 (B) on all 150 pairs.
 The re-label is never compared with B.
 
 For every label (CONTENT_PRESERVED, ANSWER_PRESERVED, FLUENCY, TIME_HABIT_SHIFT) and for the strict D5 reading
@@ -17,7 +17,7 @@ also marked NO). Pairs are matched by item_key; the script stops if the label fi
 Reads only:  configs/main.yaml (bootstrap settings)
              runs/E1/audit/labels_e1_audit.jsonl              first pass (A)
              runs/E1/audit/labels_e1_relabel.jsonl            re-label (A, at least 7 days later)
-             runs/E1/audit/annotator_B/labels_e1_audit_B.jsonl second annotator (B)
+             runs/E1/audit/annotator_B/labels_e1_audit_B.jsonl annotator 2 (B)
              runs/E1/results/audit.json                       to check the re-label kappa against audit-report
 Writes:      runs/E1_agreement/agreement.json, runs/E1_agreement/E1_agreement_report.md (refuses to overwrite)
 
@@ -42,7 +42,7 @@ def nan_none(x):
 
 
 def table(a, b, cats):
-    """Counts: rows = first annotator's label, columns = second annotator's label."""
+    """Counts: rows = A's label, columns = the other rater's label."""
     return [[sum(1 for x, y in zip(a, b) if x == r and y == c) for c in cats] for r in cats]
 
 
@@ -126,9 +126,13 @@ def labels(src, keys, col):
 
 
 def main() -> None:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=OUT, help="output folder under runs/ (default E1_agreement)")
+    a = ap.parse_args()
     cfg = load("configs/main.yaml")
     st = Study(cfg)
-    out_dir = st.p(OUT)
+    out_dir = st.p(a.out)
     if out_dir.exists() and any(out_dir.iterdir()):
         raise SystemExit(f"{out_dir} is not empty; results are never overwritten")
     B, seed = cfg["stats"]["bootstrap_resamples"], cfg["stats"]["bootstrap_seed"]
@@ -136,7 +140,7 @@ def main() -> None:
     R = {r["item_key"]: r for r in read_jsonl(st.p("E1", "audit", "labels_e1_relabel.jsonl"))}
     Bl = {r["item_key"]: r for r in read_jsonl(st.p("E1", "audit", "annotator_B", "labels_e1_audit_B.jsonl"))}
     if len(A) != 150 or set(Bl) != set(A):
-        raise SystemExit(f"first pass has {len(A)} pairs; second annotator's pairs match: {set(Bl) == set(A)}")
+        raise SystemExit(f"first pass has {len(A)} pairs; annotator 2's pairs match: {set(Bl) == set(A)}")
     if len(R) != 20 or not set(R) <= set(A):
         raise SystemExit(f"re-label has {len(R)} pairs; all among the first pass: {set(R) <= set(A)}")
 
@@ -158,8 +162,8 @@ def main() -> None:
 
 def write_report(path, res) -> None:
     f = lambda x: "n/a" if x is None else f"{x:.3f}"  # noqa: E731
-    L = ["# E1 audit agreement (descriptive)", "", f"Config SHA-256: `{res['config_sha256']}`. A = project lead, original "
-         "first pass (primary audit, unchanged); R = project lead, re-label; B = second annotator. Tables: rows A, columns "
+    L = ["# E1 audit agreement (descriptive)", "", f"Config SHA-256: `{res['config_sha256']}`. A = annotator 1 (independent), "
+         "first pass (primary audit, unchanged); R = annotator 1 re-label; B = annotator 2 (independent). Tables: rows A, columns "
          "R or B. The re-label is not compared with B.", ""]
 
     def section(title, blocks, other):
