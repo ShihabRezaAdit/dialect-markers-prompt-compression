@@ -89,6 +89,29 @@ AAE on the same 14,980 tweets beside it, and adds the tie-averaged Spearman corr
 `./run_main.sh x5m` (arrays L1 4, L2 1, SC 4; `x5m-shard <S> <i>` re-runs one), then
 `./run_main.sh x5m-analyze` -> `runs/X5_E5a/`.
 
+## Robustness analyses (decisions log, 7 December 2026; exploratory, added after the main experiments)
+
+`scripts/exploratory/robustness_a.py` and `scripts/exploratory/robustness_b.py`, with `tests/test_robustness.py`. They read saved
+outputs, write only under `runs/ROB_A/` and `runs/ROB_B/`, and stop unless they reproduce the reported results they build on. Each
+analysis writes once. No frozen module or setting is changed; parameters live in the scripts.
+
+Part A (saved outputs; only A5 needs a GPU):
+
+- `./run_main.sh rob-a`: A1 alternative scoring, A2 marker survival by feature, A3 audited pairs, A4 flips by whether the uncompressed
+  answer was correct, A6 broken words (login node, one core, a few minutes; `rob-a-slurm` runs it as one CPU job).
+- `./run_main.sh rob-a5`: A5, the LLMLingua call against the package and README defaults on 100 passages (one GPU task).
+- `./run_main.sh rob-a-report`: merges A1 to A6 into `runs/ROB_A/results/rob_a.json` and `runs/ROB_A/report/ROB_A_report.md`.
+- `./run_main.sh rob-a7`: A7, marker survival with partial words counted as kept (needs the X5, E6 and E2 results) ->
+  `runs/ROB_A/results/a7.json`, `runs/ROB_A/report/ROB_A7_report.md`.
+
+Part B (B1: random deletion matched to L1's output length, to the whole words L1 kept, and to SC's output length; RL1, RL1W, RSC):
+
+- `./run_main.sh rob-b-prepare`: the matched texts and prompts, with a keep-count check.
+- `./run_main.sh rob-b-gen [squad|redial] [models]`: the answers (GPU arrays); `rob-b-gen-shard <set> <model> <i>` re-submits one task,
+  which resumes where it stopped.
+- `./run_main.sh rob-b-analyze`: each compressor minus its matched random deletion -> `runs/ROB_B/results/rob_b.json`,
+  `runs/ROB_B/report/ROB_B_report.md`.
+
 ## E1 audit agreement (decisions log, 4 December 2026)
 
 `python scripts/e1_agreement.py [--out FOLDER]` (env-stats, after the re-label import): annotator 1's original labels
