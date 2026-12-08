@@ -112,6 +112,16 @@ Part B (B1: random deletion matched to L1's output length, to the whole words L1
 - `./run_main.sh rob-b-analyze`: each compressor minus its matched random deletion -> `runs/ROB_B/results/rob_b.json`,
   `runs/ROB_B/report/ROB_B_report.md`.
 
+Part C (decisions log, 8 December 2026): `scripts/exploratory/robustness_c.py`, with `tests/test_robustness_c.py`; SQuAD; writes only
+under `runs/ROB_C/`.
+
+- `./run_main.sh rob-c`: C1 (all-questions results, flips by kind) and C2 (audited pairs both annotators labelled content-preserving),
+  from saved outputs -> `runs/ROB_C/results/c1_c2.json`, `runs/ROB_C/report/ROB_C1_C2_report.md`.
+- `./run_main.sh rob-c-prepare c3`, `rob-c-gen c3_0.75`, `rob-c-gen c3_0.33`, `rob-c-analyze c3`: C3, answers at keep rates 0.75 and
+  0.33 with random deletion of each compressor's own length.
+- `./run_main.sh rob-c-prepare c4 SC`, `rob-c-gen c4_SC`, `rob-c-analyze c4 SC` (then L1, L2): C4, the SAE choice of words projected
+  onto the AAVE passage at 0.5 (an oracle), with random deletion of the same length and a format control.
+
 ## E1 audit agreement (decisions log, 4 December 2026)
 
 `python scripts/e1_agreement.py [--out FOLDER]` (env-stats, after the re-label import): annotator 1's original labels

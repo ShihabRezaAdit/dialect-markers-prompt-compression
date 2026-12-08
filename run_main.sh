@@ -65,6 +65,11 @@
 #   rob-b-gen [SET] [MODEL...]  B1 answers (GPU arrays; SET squad|redial, default both; models M1-M4)
 #   rob-b-gen-shard <SET> <MODEL> <i>  re-submit one B1 generation task (it resumes where it stopped)
 #   rob-b-analyze    B1: each compressor minus its matched random deletion
+#   rob-c            C1 and C2 from saved outputs (login node, one core; env-stats), and B1's saved generation speed
+#   rob-c-prepare c3 | c4 [SC|L1|L2]  C3 / C4 texts and prompts, with keep-count checks (login node, one core; C4 default SC)
+#   rob-c-gen <SET> [MODEL...]  C3 / C4 answers (GPU arrays; SET c3_0.75, c3_0.33, c4_SC, c4_L1 or c4_L2; models M1-M4)
+#   rob-c-gen-shard <SET> <MODEL> <i>  re-submit one C3 / C4 generation task (it resumes where it stopped)
+#   rob-c-analyze c3 | c4 [SC|L1|L2]  C3: the two keep rates; C4: the projected choice of words
 #   status           which outputs exist
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -316,5 +321,22 @@ case "$step" in
             j=$(script_gpu_array "ix_ROBB_${set}_$m" "$i" gen scripts/exploratory/robustness_b.py generate "$set" "$m" "$n")
             echo "submitted B1 $set $m shard $i: job $j" ;;
   rob-b-analyze) ( act stats; python scripts/exploratory/robustness_b.py analyze ) ;;
-  *) sed -n '2,68p' "$0"; exit 1 ;;
+  rob-c)    ( act stats; export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+              nice -n 10 python scripts/exploratory/robustness_c.py speed; nice -n 10 python scripts/exploratory/robustness_c.py cpu ) ;;
+  rob-c-prepare|rob-c-analyze) w="${ARGS[0]:?c3 or c4}"; c=""; [ "$w" = c3 ] || c="${ARGS[1]:-SC}"
+            ( act stats; export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+              nice -n 10 python scripts/exploratory/robustness_c.py "${step#rob-c-}" "$w" $c ) ;;
+  rob-c-gen) set="${ARGS[0]:?set, e.g. c4_SC}"; models="${ARGS[*]:1}"; [ -n "$models" ] || models="M1 M2 M3 M4"
+            [ -f "runs/ROB_C/prompts_$set.jsonl" ] || { echo "runs/ROB_C/prompts_$set.jsonl not found: run rob-c-prepare first"; exit 1; }
+            for m in $models; do
+              n=$( (act stats; python scripts/exploratory/robustness_c.py nshards "$set" "$m") 2>/dev/null | tail -1)
+              j=$(script_gpu_array "ix_ROBC_${set}_$m" "0-$((n - 1))" gen scripts/exploratory/robustness_c.py generate "$set" "$m" "$n")
+              echo "submitted $set $m: array $j ($n shards)"
+            done
+            echo "when all finish: ./run_main.sh rob-c-analyze (c3 needs both rates)" ;;
+  rob-c-gen-shard) set="${ARGS[0]:?set}"; m="${ARGS[1]:?model}"; i="${ARGS[2]:?shard index}"
+            n=$( (act stats; python scripts/exploratory/robustness_c.py nshards "$set" "$m") 2>/dev/null | tail -1)
+            j=$(script_gpu_array "ix_ROBC_${set}_$m" "$i" gen scripts/exploratory/robustness_c.py generate "$set" "$m" "$n")
+            echo "submitted $set $m shard $i: job $j" ;;
+  *) sed -n '2,73p' "$0"; exit 1 ;;
 esac
