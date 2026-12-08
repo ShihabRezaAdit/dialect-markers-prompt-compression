@@ -66,10 +66,16 @@
 #   rob-b-gen-shard <SET> <MODEL> <i>  re-submit one B1 generation task (it resumes where it stopped)
 #   rob-b-analyze    B1: each compressor minus its matched random deletion
 #   rob-c            C1 and C2 from saved outputs (login node, one core; env-stats), and B1's saved generation speed
-#   rob-c-prepare c3 | c4 [SC|L1|L2]  C3 / C4 texts and prompts, with keep-count checks (login node, one core; C4 default SC)
-#   rob-c-gen <SET> [MODEL...]  C3 / C4 answers (GPU arrays; SET c3_0.75, c3_0.33, c4_SC, c4_L1 or c4_L2; models M1-M4)
+#   rob-c-prepare c3 | c4 [SC|L2]  C3 / C4 texts and prompts, with keep-count checks (login node, one core; C4 default SC)
+#   rob-c-gen <SET> [MODEL...]  C3 / C4 answers (GPU arrays; SET c3_0.75, c3_0.33, c4_SC or c4_L2; models M1-M4)
 #   rob-c-gen-shard <SET> <MODEL> <i>  re-submit one C3 / C4 generation task (it resumes where it stopped)
-#   rob-c-analyze c3 | c4 [SC|L1|L2]  C3: the two keep rates; C4: the projected choice of words
+#   rob-c-analyze c3 | c4 [SC|L2]  C3: the two keep rates; C4: the projected choice of words
+#   rob-c-speed      B1's saved generation speed (login node)
+#   rob-c5-prepare | rob-c5-gen [MODEL...] | rob-c5-analyze   C5: ReDial integrated reasoning (gen: GPU arrays)
+#   rob-c6-compress  C6: LongLLMLingua on AAVE passages with AAVE questions (GPU array); then rob-c6-collect,
+#                    rob-c6-gen [MODEL...] (GPU arrays), rob-c6-analyze
+#   rob-c56-shard <c5|c6> <MODEL> <i>   re-submit one C5 / C6 answer task; rob-c56-shard c6 LL <i>: one compression task
+#   heldout-check    SQuAD train articles with no used paragraph, on the pinned copy (login node, env-gen)
 #   status           which outputs exist
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -338,5 +344,31 @@ case "$step" in
             n=$( (act stats; python scripts/exploratory/robustness_c.py nshards "$set" "$m") 2>/dev/null | tail -1)
             j=$(script_gpu_array "ix_ROBC_${set}_$m" "$i" gen scripts/exploratory/robustness_c.py generate "$set" "$m" "$n")
             echo "submitted $set $m shard $i: job $j" ;;
-  *) sed -n '2,73p' "$0"; exit 1 ;;
+  rob-c-speed) ( act stats; python scripts/exploratory/robustness_c.py speed ) ;;
+  rob-c5-prepare|rob-c5-analyze|rob-c6-collect|rob-c6-analyze) w="${step#rob-}"
+            ( act stats; export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+              nice -n 10 python scripts/exploratory/robustness_c56.py "${w#*-}" "${w%%-*}" ) ;;
+  rob-c6-compress) ( act stats; python scripts/exploratory/robustness_c56.py jobs c6 )
+            n=$( (act stats; python scripts/exploratory/robustness_c56.py nshards compress LL) 2>/dev/null | tail -1)
+            j=$(script_gpu_array ix_ROBC_c6_LL "0-$((n - 1))" compress scripts/exploratory/robustness_c56.py compress c6 "$n")
+            echo "submitted C6 LongLLMLingua: array $j ($n shards); when done: ./run_main.sh rob-c6-collect" ;;
+  rob-c5-gen|rob-c6-gen) set="${step#rob-}"; set="${set%-gen}"; models="${ARGS[*]:-}"; [ -n "$models" ] || models="M1 M2 M3 M4"
+            [ -f "runs/ROB_C/prompts_$set.jsonl" ] || { echo "runs/ROB_C/prompts_$set.jsonl not found: prepare it first"; exit 1; }
+            for m in $models; do
+              n=$( (act stats; python scripts/exploratory/robustness_c56.py nshards "$set" "$m") 2>/dev/null | tail -1)
+              j=$(script_gpu_array "ix_ROBC_${set}_$m" "0-$((n - 1))" gen scripts/exploratory/robustness_c56.py generate "$set" "$m" "$n")
+              echo "submitted $set $m: array $j ($n shards)"
+            done
+            echo "when all finish: ./run_main.sh rob-$set-analyze" ;;
+  rob-c56-shard) set="${ARGS[0]:?c5 or c6}"; m="${ARGS[1]:?model or LL}"; i="${ARGS[2]:?shard index}"
+            if [ "$m" = LL ]; then
+              n=$( (act stats; python scripts/exploratory/robustness_c56.py nshards compress LL) 2>/dev/null | tail -1)
+              j=$(script_gpu_array ix_ROBC_c6_LL "$i" compress scripts/exploratory/robustness_c56.py compress c6 "$n")
+            else
+              n=$( (act stats; python scripts/exploratory/robustness_c56.py nshards "$set" "$m") 2>/dev/null | tail -1)
+              j=$(script_gpu_array "ix_ROBC_${set}_$m" "$i" gen scripts/exploratory/robustness_c56.py generate "$set" "$m" "$n")
+            fi
+            echo "submitted $set $m shard $i: job $j" ;;
+  heldout-check) ( act gen; python scripts/exploratory/robustness_c56.py heldout-check ) ;;
+  *) sed -n '2,79p' "$0"; exit 1 ;;
 esac

@@ -232,6 +232,14 @@ def test_c1_to_c4_end_to_end():
         RC.step_analyze_c4(st, cfg, "SC")
         c4 = C.read_json(st.p("ROB_C", "results", "c4_SC.json"))
         assert set(c4["differences"]) == {f"{n}|{m}|{x}-{y}" for n in ("phi", "gamma") for m in ("M1", "M2") for x, y in RC.C4_DIFFS}
+        assert c4["primary"] == "projected_rebuilt-rebuilt" and set(C.read_json(st.p("ROB_C", "results", "prepare_c4_SC.json"))["words_kept"]) >= {"projected AAVE", "rebuilt AAVE"}
+        # the primary comparison is the AAVE side alone: P against W, with the same SAE side
+        ans = RC.saved_answers(st, ["M1"])["M1"]
+        ans.update(RC.new_answers(st, "ROB_C", "c4_SC", "M1"))
+        qs = [st.items()["questions"][i] for i in C.read_json(st.p("E3", "sets.json"))["primary"]]
+        d = [float(RC.is_flip(ans[(x["pos"], "A", "P-SC")], ans[(x["pos"], "A", "U")])) - float(RC.is_flip(ans[(x["pos"], "A", "W-SC")], ans[(x["pos"], "A", "U")]))
+             for x in qs if (x["pos"], "A", "P-SC") in ans]
+        assert abs(sum(d) / len(d) - c4["differences"]["phi|M1|projected_rebuilt-rebuilt"]["estimate"]) < 1e-12
         spoil(st, ("E3", "results", "e3.json"), lambda d: up(d["primary"]["cells"]["phi|M1|SC"]), RC.step_analyze_c4, st, cfg, "SC")
         f = st.p("ROB_C", "gen", "c4_SC", "M2", "shard_000.jsonl")
         C.write_jsonl(f, C.read_jsonl(f)[1:])                    # one answer missing
@@ -243,8 +251,8 @@ def test_c1_to_c4_end_to_end():
 
 
 def test_sets_and_shards():
-    assert RC.SETS == ("c3_0.75", "c3_0.33", "c4_SC", "c4_L1", "c4_L2")
+    assert RC.SETS == ("c3_0.75", "c3_0.33", "c4_SC", "c4_L2")
     assert all(set(RC.SHARDS[s[:2]]) == {"M1", "M2", "M3", "M4"} for s in RC.SETS)
-    assert set(RC.c4_variants("L1")) == {v for d in RC.C4_DIFFS for v in d}
+    assert set(RC.c4_variants("L2")) == {v for d in RC.C4_DIFFS for v in d}
     a = {(0, "S", "U"): "u", (0, "A", "U"): "v", (0, "S", "SC"): "s", (0, "A", "SC"): "n", (0, "A", "P-SC"): "p"}
     assert RC.variant_map(a, "SC", "P-SC") == {(0, "S", "U"): "u", (0, "A", "U"): "v", (0, "S", "X"): "s", (0, "A", "X"): "p"}

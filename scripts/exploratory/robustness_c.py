@@ -24,19 +24,21 @@ Added after the main experiments; exploratory; outside every Holm family. SQuAD 
         W-c   each passage reduced to the words the normal output kept whole, by the same word deletion as P-c and RP-c (both
               varieties): separates the choice of words from how the text is written out (c's own output also drops
               punctuation and joins words; P-c and RP-c do not)
-      Compared with normal AAVE compression: flips, gap, EM, F1, gold-answer survival.
+      Primary comparison (fixed before C4 ran): projected_rebuilt minus rebuilt, that is P-c against W-c on the AAVE side
+      with W-c on the SAE side of both, so every text is written out the same way: flip difference and gap change, four
+      models. Every other comparison (with normal compression, with RP-c, EM, F1, gold-answer survival) is secondary.
 
 Reads: configs/main.yaml; runs/E1 (items, renderings, both annotators' audit labels); runs/E2/compress, runs/E2/results;
   runs/E3 (sets, prompts, gen, results); runs/ROB_A/results/rob_a.json; runs/ROB_B (prompts, compress, gen, results).
 Writes only under runs/ROB_C/: results/{c1_c2.json,prepare_c3.json,prepare_c4_<c>.json,c3.json,c4_<c>.json},
   report/*.md, compress/, prompts_<set>.jsonl, gen/<set>/<M>/. Each prepare step runs once.
 
-Run from the repository root (sets: c3_0.75, c3_0.33, c4_SC, c4_L1, c4_L2):
+Run from the repository root (sets: c3_0.75, c3_0.33, c4_SC, c4_L2):
   python scripts/exploratory/robustness_c.py cpu                        (env-stats; C1 and C2)
-  python scripts/exploratory/robustness_c.py prepare c3 | c4 <SC|L1|L2>  (env-stats)
+  python scripts/exploratory/robustness_c.py prepare c3 | c4 <SC|L2>  (env-stats)
   python scripts/exploratory/robustness_c.py speed                      (env-stats; B1's saved generation speed)
   python scripts/exploratory/robustness_c.py generate <set> <M> <n>      (env-gen, one GPU; shard = SLURM_ARRAY_TASK_ID)
-  python scripts/exploratory/robustness_c.py analyze c3 | c4 <SC|L1|L2>  (env-stats)
+  python scripts/exploratory/robustness_c.py analyze c3 | c4 <SC|L2>  (env-stats)
 """
 import os
 import re
@@ -66,10 +68,10 @@ RATES = (0.75, 0.33)
 C3_NEW = {"RL1": "L1", "RSC": "SC"}
 C3_CMP = (("L1", "RL1"), ("L2", "R"), ("SC", "RSC"))
 C3_C = ("L1", "RL1", "L2", "R", "SC", "RSC")
-C4_C = ("SC", "L1", "L2")
-C4_SAE_RANDOM = {"SC": "RSC", "L1": "RL1W", "L2": "R"}   # SAE side of the random control: P-c keeps whole words only
+C4_C = ("SC", "L2")                                      # L1 dropped (decisions log, 8 December 2026)
+C4_SAE_RANDOM = {"SC": "RSC", "L2": "R"}                 # SAE side of the random control
 SETS = tuple(f"c3_{r}" for r in RATES) + tuple(f"c4_{c}" for c in C4_C)
-SHARDS = {"c3": {"M1": 9, "M2": 13, "M3": 9, "M4": 9}, "c4": {"M1": 3, "M2": 5, "M3": 3, "M4": 3}}
+SHARDS = {"c3": {"M1": 1, "M2": 2, "M3": 1, "M4": 1}, "c4": {"M1": 1, "M2": 1, "M3": 1, "M4": 1}}   # B1 speed: 0.47 to 1.3 million prompts per GPU-hour
 TOL = 1e-9
 
 
@@ -389,7 +391,7 @@ def step_prepare_c4(st, cfg, c: str) -> None:
     k_text = {u["pos"]: u["k_text"] for u in text_units(items, rendered, cfg) if u["corpus"] == "squad"}
     from idea86.gen import passage_text
     P, RP, W = {}, {}, {"S": {}, "A": {}}
-    rows, mism, totals, kr = [], 0, {"equal": 0, "replace": 0, "insert": 0, "tie": 0}, {"P": [], "normal": [], "SAE": []}
+    rows, mism, totals, kr = [], 0, {"equal": 0, "replace": 0, "insert": 0, "tie": 0}, {"P": [], "W": [], "normal": [], "SAE": []}
     for p in items["passages"]:
         pos, sae, dia = p["pos"], p["context"], passage_text(items, rendered, p["pos"], "A")
         cs, cd = (e2.get(f"squad:{pos}:{g}:{c}:0.5", {}).get("compressed") for g in ("S", "A"))
@@ -405,6 +407,7 @@ def step_prepare_c4(st, cfg, c: str) -> None:
         P[pos], RP[pos], W["S"][pos], W["A"][pos] = texts["P"], texts["RP"], texts["WS"], texts["WA"]
         nd = len(sv.tokens(dia))
         kr["P"].append(len(kp) / nd)
+        kr["W"].append(len(kd) / nd)
         kr["normal"].append(len(sv.tokens(cd)) / nd)
         kr["SAE"].append(len(ks) / len(sv.tokens(sae)))
         rows.append({"pos": pos, **texts})
@@ -415,18 +418,19 @@ def step_prepare_c4(st, cfg, c: str) -> None:
     pr = prompt_rows(f"ROBC4_{c}", items, rendered, read_json(st.p("E3", "sets.json"))["primary"], tx)
     write_jsonl(st.p(OUT, f"prompts_c4_{c}.jsonl"), pr)
     info = {"passages": len(rows), "prompts_per_model": len(pr), "aave_words_by_block": totals,
-            "keep_rate": {"projected AAVE": float(np.mean(kr["P"])), "normal AAVE output": float(np.mean(kr["normal"])),
+            "words_kept": {"projected AAVE": float(np.mean(kr["P"])), "rebuilt AAVE": float(np.mean(kr["W"])), "normal AAVE output": float(np.mean(kr["normal"])),
                           "SAE words kept whole": float(np.mean(kr["SAE"]))}}
     write_json(st.p(OUT, "results", f"prepare_c4_{c}.json"), info)
     print(f"[rob-c] C4 {c}: {info}")
 
 
 def step_speed(st, cfg) -> None:
-    """Prompts per GPU-hour of the saved B1 SQuAD answers (the generation rows' _meta), to size C3 and C4."""
-    for m in cfg["generate"]["main_models"]:
-        meta = [r for f in st.p("ROB_B", "gen", "squad", m).glob("shard_*.jsonl") for r in RA.stream(f) if r.get("_meta")]
-        n, s = sum(r["prompts"] for r in meta), sum(r["seconds"] for r in meta)
-        print(f"[rob-c] {m}: {n} prompts in {s / 3600:.2f} GPU-hours" + (f" ({n / s * 3600:,.0f} per hour, loading time not counted)" if s else ""))
+    """Prompts per GPU-hour of the saved B1 answers (the generation rows' _meta), to size C3 to C6."""
+    for w in RB.SETS:
+        for m in cfg["generate"]["main_models"]:
+            meta = [r for f in st.p("ROB_B", "gen", w, m).glob("shard_*.jsonl") for r in RA.stream(f) if r.get("_meta")]
+            n, t = sum(r["prompts"] for r in meta), sum(r["seconds"] for r in meta)
+            print(f"[rob-c] B1 {w} {m}: {n} prompts in {t / 3600:.2f} GPU-hours" + (f" ({n / t * 3600:,.0f} per hour, loading time not counted)" if t else ""))
 
 
 def step_generate(st, cfg, which: str, model: str, n: int) -> None:
@@ -448,7 +452,7 @@ def level_cells(qs, answers: dict, texts, text_of, qmap, B, seed) -> dict:
     common = [q for q in qs if all((q["pos"], g, c) in a for a in answers.values() for g, c in [*texts, ("S", "U"), ("A", "U")])]
     out, raw = {"questions": len(common), "cells": {}, "gold_survival": {}}, {}
     for g, c in texts:
-        v = {q["pos"]: float(answer_survives(q["answers"], text_of(q["ppos"], g, c))) for q in common}
+        v = {q["pos"]: float(answer_survives(q["answers"], text_of(q, g, c))) for q in common}
         raw[("gold", g, c)] = v
         out["gold_survival"][f"{g}|{c}"] = RB.cell(v, qmap, B, seed)
         for m, a in answers.items():
@@ -506,7 +510,7 @@ def step_analyze_c3(st, cfg) -> None:
                         cells[f"{name}|{m}|{c}-{rc}"] = diff_cell(it[c], it[rc], qmap, B, seed)
             out[part] = cells
         texts = [(g, c) for g in ("S", "A") for c in C3_C]
-        lv, raw = level_cells(qs, full, texts, lambda p, g, c: e2[f"squad:{p}:{g}:{c}:{rho}"]["compressed"], qmap, B, seed)   # noqa: B023
+        lv, raw = level_cells(qs, full, texts, lambda q, g, c: e2[f"squad:{q['ppos']}:{g}:{c}:{rho}"]["compressed"], qmap, B, seed)   # noqa: B023
         lv["f1_minus_random"] = {f"{m}|{g}|{c}-{rc}": diff_cell(raw[(m, "F1", g, c)], raw[(m, "F1", g, rc)], qmap, B, seed)
                                  for m in models for g in ("S", "A") for c, rc in C3_CMP}
         out["levels"] = lv
@@ -523,7 +527,8 @@ def c4_variants(c: str) -> dict:
             "rebuilt": (f"W-{c}", f"W-{c}"), "projected_rebuilt": (f"W-{c}", f"P-{c}")}
 
 
-C4_DIFFS = (("projected", "normal"), ("projected", "random"), ("projected_rebuilt", "rebuilt"))
+C4_PRIMARY = ("projected_rebuilt", "rebuilt")
+C4_DIFFS = (C4_PRIMARY, ("projected", "normal"), ("projected", "random"))
 
 
 def variant_map(a: dict, sc: str, ac: str) -> dict:
@@ -542,6 +547,7 @@ def step_analyze_c4(st, cfg, c: str) -> None:
     qs = [items["questions"][i] for i in read_json(st.p("E3", "sets.json"))["primary"]]
     e3 = read_json(st.p("E3", "results", "e3.json"))["primary"]["cells"]
     res = {"status": "exploratory, added on 8 December 2026; outside every Holm family; an oracle (needs the SAE text)", "compressor": c,
+           "primary": "-".join(C4_PRIMARY),
            "prepare": read_json(st.p(OUT, "results", f"prepare_c4_{c}.json")), "cells": {}, "differences": {}}
     answers = saved_answers(st, models)
     for m in models:
@@ -556,7 +562,8 @@ def step_analyze_c4(st, cfg, c: str) -> None:
     tx = {r["pos"]: r for r in read_jsonl(st.p(OUT, "compress", f"c4_{c}.jsonl"))}
     e2 = load_e2(st, (c,), (0.5,))
 
-    def text_of(p, g, cond):
+    def text_of(q, g, cond):
+        p = q["ppos"]
         if cond == c:
             return e2[f"squad:{p}:{g}:{c}:0.5"]["compressed"]
         return tx[p][{"P": "P", "RP": "RP", "W": f"W{g}"}[cond.split("-")[0]]]
@@ -647,7 +654,10 @@ def report_c4(st, cfg, res: dict) -> None:
     models, c = cfg["generate"]["main_models"], res["compressor"]
     vs, ds = list(c4_variants(c)), [f"{x}-{y}" for x, y in C4_DIFFS]
     L = [f"Prepare: {res['prepare']}", "", "SAE side / AAVE side of each variant: " + "; ".join(f"{k}: {a} / {b}" for k, (a, b) in c4_variants(c).items()) + ".", "",
-         "## Flip difference (phi) and gap change (gamma)", ""]
+         "## Primary comparison: projected_rebuilt minus rebuilt (the same text format on both sides)", ""]
+    pk = "-".join(C4_PRIMARY)
+    L += table(["Model", "flip difference (phi)", "gap change (gamma)"], [[m] + [RB.fmt(res["differences"][f"{n}|{m}|{pk}"]) for n in ("phi", "gamma")] for m in models])
+    L += ["## All variants (secondary): flip difference (phi) and gap change (gamma)", ""]
     L += table(["Measure", "Model", *vs, *ds], [[n, m] + [RB.fmt(res["cells"][f"{n}|{m}|{v}"]) for v in vs] + [RB.fmt(res["differences"][f"{n}|{m}|{d}"]) for d in ds]
                                                for n in ("phi", "gamma") for m in models])
     lv = res["levels"]
@@ -685,8 +695,8 @@ def main() -> None:
     elif a[:2] == ["analyze", "c4"] and len(a) == 3 and a[2] in C4_C:
         step_analyze_c4(st, cfg, a[2])
     else:
-        raise SystemExit("usage: robustness_c.py cpu | speed | prepare c3 | prepare c4 <SC|L1|L2> | generate <set> <model> <nshards> | "
-                         "nshards <set> <model> | analyze c3 | analyze c4 <SC|L1|L2>")
+        raise SystemExit("usage: robustness_c.py cpu | speed | prepare c3 | prepare c4 <SC|L2> | generate <set> <model> <nshards> | "
+                         "nshards <set> <model> | analyze c3 | analyze c4 <SC|L2>")
 
 
 if __name__ == "__main__":

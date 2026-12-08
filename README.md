@@ -119,8 +119,12 @@ under `runs/ROB_C/`.
   from saved outputs -> `runs/ROB_C/results/c1_c2.json`, `runs/ROB_C/report/ROB_C1_C2_report.md`.
 - `./run_main.sh rob-c-prepare c3`, `rob-c-gen c3_0.75`, `rob-c-gen c3_0.33`, `rob-c-analyze c3`: C3, answers at keep rates 0.75 and
   0.33 with random deletion of each compressor's own length.
-- `./run_main.sh rob-c-prepare c4 SC`, `rob-c-gen c4_SC`, `rob-c-analyze c4 SC` (then L1, L2): C4, the SAE choice of words projected
+- `./run_main.sh rob-c-prepare c4 SC`, `rob-c-gen c4_SC`, `rob-c-analyze c4 SC` (then L2): C4, the SAE choice of words projected
   onto the AAVE passage at 0.5 (an oracle), with random deletion of the same length and a format control.
+- `scripts/exploratory/robustness_c56.py`, with `tests/test_robustness_c56.py`: `rob-c5-prepare`, `rob-c5-gen`, `rob-c5-analyze` (C5,
+  ReDial integrated reasoning, graded with ReDial's own code, ported in `redial_time.py`); `rob-c6-compress`, `rob-c6-collect`,
+  `rob-c6-gen`, `rob-c6-analyze` (C6, LongLLMLingua on AAVE passages with AAVE questions); `heldout-check` (SQuAD train articles with
+  no used paragraph).
 
 ## E1 audit agreement (decisions log, 4 December 2026)
 
