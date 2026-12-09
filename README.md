@@ -125,6 +125,15 @@ under `runs/ROB_C/`.
   ReDial integrated reasoning, graded with ReDial's own code, ported in `redial_time.py`); `rob-c6-compress`, `rob-c6-collect`,
   `rob-c6-gen`, `rob-c6-analyze` (C6, LongLLMLingua on AAVE passages with AAVE questions); `heldout-check` (SQuAD train articles with
   no used paragraph).
+- `scripts/exploratory/robustness_c789.py`, with `tests/test_robustness_c789.py`: `rob-c9` (C9, broken words and gold answers under
+  LongLLMLingua); `rob-c7 <step>` (C7, RECOMP's extractive compressor, `fangyuan/nq_extractive_compressor` at a pinned revision); `rob-c8
+  <step>` (C8, SC's words chosen on a model's SAE rewrite and projected onto the original text).
+
+## Held-out confirmatory test
+
+`prereg/prereg_heldout.md` is the plan; `scripts/heldout.py` runs it on SQuAD train articles no experiment used and writes only under
+`runs/HELDOUT/`. Every step stops if the code or settings differ from the plan. `./run_main.sh heldout <step>`: `cost`, `items`, `render`
+(or `render-gpu`), `render-collect`, `compress`, `prepare`, `gen`, `analyze`.
 
 ## E1 audit agreement (decisions log, 4 December 2026)
 

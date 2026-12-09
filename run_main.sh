@@ -76,6 +76,13 @@
 #                    rob-c6-gen [MODEL...] (GPU arrays), rob-c6-analyze
 #   rob-c56-shard <c5|c6> <MODEL> <i>   re-submit one C5 / C6 answer task; rob-c56-shard c6 LL <i>: one compression task
 #   heldout-check    SQuAD train articles with no used paragraph, on the pinned copy (login node, env-gen)
+#   rob-c9           C9: LongLLMLingua's broken words and gold answers (login node, one core)
+#   rob-c7 <download|jobs|score|prepare|gen|analyze>   C7: RECOMP extractive, in this order (download: internet; score, gen: GPU)
+#   rob-c8 <jobs|rewrite|collect|sc|prepare|gen|analyze>   C8: practical remedy for SC, in this order (rewrite, sc, gen: GPU)
+#   rob-c789-gen <c7|c8|c8rd> <MODEL>   re-submit one answer task
+#   --- held-out confirmatory test (prereg/prereg_heldout.md must be committed first) ---
+#   heldout <cost|items|render|render-collect|compress|prepare|gen|analyze>   in this order (render: CPU array; heldout render-gpu
+#                    runs the same tasks on the GPU partition's cores; compress, gen: GPU); re-run a step to resume it
 #   status           which outputs exist
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -370,5 +377,47 @@ case "$step" in
             fi
             echo "submitted $set $m shard $i: job $j" ;;
   heldout-check) ( act gen; python scripts/exploratory/robustness_c56.py heldout-check ) ;;
-  *) sed -n '2,79p' "$0"; exit 1 ;;
+  rob-c9)   ( act stats; export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+              nice -n 10 python scripts/exploratory/robustness_c789.py c9 ) ;;
+  rob-c7|rob-c8) w="${step#rob-}"; sub="${ARGS[0]:?step, e.g. jobs}"; S=scripts/exploratory/robustness_c789.py
+            case "$w-$sub" in
+              c7-download) ( export HF_HUB_OFFLINE=0; act compress; python $S c7-download ) ;;
+              c7-jobs) ( act compress; export OMP_NUM_THREADS=1; nice -n 10 python $S c7-jobs ) ;;
+              c7-score) echo "submitted C7 scoring: job $(script_gpu_array ix_ROBC_c7_score 0 compress $S c7-score)" ;;
+              c8-rewrite) echo "submitted C8 rewriting (M2): job $(script_gpu_array ix_ROBC_c8_rewrite 0 gen $S c8-rewrite)" ;;
+              c8-sc) echo "submitted C8 SC on the rewrites: job $(script_gpu_array ix_ROBC_c8_SC 0 sc $S c8-sc)" ;;
+              c7-prepare|c7-analyze|c8-jobs|c8-collect|c8-prepare|c8-analyze)
+                ( act stats; export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1; nice -n 10 python $S "$w-$sub" ) ;;
+              c7-gen|c8-gen) sets=c7; [ "$w" = c7 ] || sets="c8 c8rd"
+                for set in $sets; do
+                  [ -f "runs/ROB_C/prompts_$set.jsonl" ] || { echo "runs/ROB_C/prompts_$set.jsonl not found: run $step prepare first"; exit 1; }
+                  for m in M1 M2 M3 M4; do
+                    echo "submitted $set $m: job $(script_gpu_array "ix_ROBC_${set}_$m" 0 gen $S generate "$set" "$m" 1)"
+                  done
+                done
+                echo "when all finish: ./run_main.sh $step analyze" ;;
+              *) echo "unknown step $step $sub"; exit 1 ;;
+            esac ;;
+  rob-c789-gen) set="${ARGS[0]:?set}"; m="${ARGS[1]:?model}"
+            echo "submitted $set $m: job $(script_gpu_array "ix_ROBC_${set}_$m" 0 gen scripts/exploratory/robustness_c789.py generate "$set" "$m" 1)" ;;
+  heldout)  sub="${ARGS[0]:?step, e.g. cost}"; S=scripts/heldout.py; N=64
+            case "$sub" in
+              items) ( act gen; python $S items ) ;;
+              cost|render-collect|prepare|analyze) ( act stats; export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1; nice -n 10 python $S "$sub" ) ;;
+              render|render-gpu) [ -f runs/HELDOUT/render/jobs.jsonl ] || { echo "run ./run_main.sh heldout items first"; exit 1; }
+                if [ "$sub" = render ]; then
+                  j=$(sbatch --parsable --job-name ix_HELDOUT_render --partition "$CPU_PARTITION" --array "0-$((N - 1))" --cpus-per-task 1 --mem "$RENDER_MEM" \
+                        --time "$TIME_RENDER" $(qos) --output "logs/%x_%A_%a.out" slurm/heldout_render.sbatch "$N" 1)
+                else
+                  j=$(sbatch --parsable --job-name ix_HELDOUT_render --partition "$PARTITION" --gres "$GPU_GRES" --cpus-per-task 16 --mem 128G \
+                        --time "$TIME_RENDER" $(qos) --output "logs/%x_%j.out" slurm/heldout_render.sbatch "$N" 16)
+                fi
+                echo "submitted held-out rendering: job $j; when done: ./run_main.sh heldout render-collect" ;;
+              compress) echo "submitted held-out SC: job $(script_gpu_array ix_HELDOUT_SC 0 sc $S compress)" ;;
+              gen) models="${ARGS[*]:1}"; [ -n "$models" ] || models="M1 M2 M3 M4"
+                for m in $models; do echo "submitted held-out answers $m: job $(script_gpu_array "ix_HELDOUT_$m" 0 gen $S generate "$m" 1)"; done
+                echo "when all finish: ./run_main.sh heldout analyze" ;;
+              *) echo "unknown step heldout $sub"; exit 1 ;;
+            esac ;;
+  *) sed -n '2,86p' "$0"; exit 1 ;;
 esac
