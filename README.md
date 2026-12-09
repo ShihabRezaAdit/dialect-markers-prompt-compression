@@ -134,6 +134,8 @@ under `runs/ROB_C/`.
 `prereg/prereg_heldout.md` is the plan; `scripts/heldout.py` runs it on SQuAD train articles no experiment used and writes only under
 `runs/HELDOUT/`. Every step stops if the code or settings differ from the plan. `./run_main.sh heldout <step>`: `cost`, `items`, `render`
 (or `render-gpu`), `render-collect`, `compress`, `prepare`, `gen`, `analyze`.
+Outputs: `runs/HELDOUT/results/heldout.json` and `runs/HELDOUT/report/HELDOUT_report.md`; C7 to C9 write `c7.json`, `c8.json`, `c9.json` and their
+reports under `runs/ROB_C/`. The C8 step `analyze` can be repeated at no cost (no new answers).
 
 ## E1 audit agreement (decisions log, 4 December 2026)
 

@@ -182,6 +182,9 @@ def test_c8_end_to_end():
         r = C.read_json(st.p("ROB_C", "results", "c8.json"))
         assert r["primary"] == "QE-WE" and r["redial"]["all"]["pairs"] == len([p for p in pairs if p["task"] == "math"]) and r["squad"]["gamma|M2|QE-WE"]["n"] > 0
         assert r["prepare"]["closeness"]["rewrite of AAVE to SAE"]["mean"] > r["prepare"]["closeness"]["AAVE to SAE"]["mean"]
+        rep = st.p("ROB_C", "report", "ROB_C8_report.md").read_text(encoding="utf-8")
+        for k, v in r["prepare"]["words_kept"].items():         # each column under its own heading; the cut is the smallest
+            assert "| " + k + " | " + " | ".join(f"{v[x]:.3f}" for x in R.WORDS_KEPT) + " |" in rep and v["both after the cut"] <= min(v["remedy"], v["normal SC, whole"])
         up = lambda c: c.update(estimate=c["estimate"] + 0.001)   # noqa: E731
         spoil(st, ("E3", "results", "e3.json"), lambda d: up(d["primary"]["cells"]["phi|M1|SC"]), R.step_c8_analyze, st, cfg)
         spoil(st, ("E6", "results", "e6.json"), lambda d: up(d["gap_change"]["M1|all|SC"]), R.step_c8_analyze, st, cfg)

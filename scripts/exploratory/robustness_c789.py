@@ -60,6 +60,7 @@ REWRITE_PROMPT = (
     "not add, remove or explain anything. Reply with the rewritten text only.\n\n"
     "Text: {TEXT}"
 )
+WORDS_KEPT = ("remedy", "normal SC, whole", "both after the cut")     # JSON files sort their keys, so columns are read by name
 SETS = ("c7", "c8", "c8rd")
 
 
@@ -512,7 +513,7 @@ def step_c8_prepare(st, cfg) -> None:
             for k, v in closeness(p["context"], a["text"], s["rewrite"], a["rewrite"]).items():
                 close.setdefault(k, []).append(v)
     info = {"passages": len(have), "prompts_per_model": {"c8": len(pr), "c8rd": len(rd)}, "rewrites": read_json(st.p(OUT, "results", "c8_rewrites.json")),
-            "words_kept": {k: dict(zip(("remedy", "normal SC, whole", "both after the cut"), np.mean(v, axis=0).tolist())) for k, v in words.items()},
+            "words_kept": {k: dict(zip(WORDS_KEPT, np.mean(v, axis=0).tolist())) for k, v in words.items()},
             "closeness": {k: {"mean": float(np.mean(v)), "passages": len(v)} for k, v in close.items()}}
     write_json(st.p(OUT, "results", "prepare_c8.json"), info)
     print(f"[rob-c] C8: {json.dumps(info)}")
@@ -612,7 +613,7 @@ def report_c8(st, cfg, res) -> None:
     L += ["Gold-answer survival: " + "; ".join(f"{RC.VN[g]} {c} {RC.f3(lv['gold_survival'][f'{g}|{c}'])}" for g, c in cols) + "; uncompressed rewrite "
           + ", ".join(f"{RC.VN[g]} {RC.f3(v)}" for g, v in lv["gold_in_rewrite"].items()), "",
           "Differences: " + "; ".join(f"{k} {RB.fmt(v)}" for k, v in lv["gold_diff"].items()), "", "## Words kept, and closeness of the rewrites to the original SAE", ""]
-    L += RC.table(["Text", "remedy", "normal SC, whole", "both after the cut"], [[k, *(f"{x:.3f}" for x in v.values())] for k, v in pre["words_kept"].items()])
+    L += RC.table(["Text", *WORDS_KEPT], [[k, *(f"{v[x]:.3f}" for x in WORDS_KEPT)] for k, v in pre["words_kept"].items()])
     L += RC.table(["", "mean", "passages"], [[k, f"{v['mean']:.3f}", v["passages"]] for k, v in pre["closeness"].items()])
     for t, r in res["redial"].items():
         ys = ["QE", "WE", "SC", "QE-WE", "QE-SC"]
