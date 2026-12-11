@@ -83,6 +83,9 @@
 #   --- held-out confirmatory test (prereg/prereg_heldout.md must be committed first) ---
 #   heldout <cost|items|render|render-collect|compress|prepare|gen|analyze>   in this order (render: CPU array; heldout render-gpu
 #                    runs the same tasks on the GPU partition's cores; compress, gen: GPU); re-run a step to resume it
+#   --- AAE speaker annotation (exploratory; workbooks and key never go to GitHub) ---
+#   annot-build [--instructions-writing F] [--instructions-checking F]   AAE_writing.xlsx, AAE_checking.xlsx and the secret key (runs/ANNOT/)
+#   annot-import <writing|checking> <returned .xlsx>   import with checks (stops on any unknown, missing or altered value)
 #   status           which outputs exist
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -400,6 +403,8 @@ case "$step" in
             esac ;;
   rob-c789-gen) set="${ARGS[0]:?set}"; m="${ARGS[1]:?model}"
             echo "submitted $set $m: job $(script_gpu_array "ix_ROBC_${set}_$m" 0 gen scripts/exploratory/robustness_c789.py generate "$set" "$m" 1)" ;;
+  annot-build) ( act stats; python scripts/exploratory/speaker_annotation.py build ${ARGS[@]+"${ARGS[@]}"} ) ;;
+  annot-import) ( act stats; python scripts/exploratory/speaker_annotation.py import ${ARGS[@]+"${ARGS[@]}"} ) ;;
   heldout)  sub="${ARGS[0]:?step, e.g. cost}"; S=scripts/heldout.py; N=64
             case "$sub" in
               items) ( act gen; python $S items ) ;;
@@ -419,5 +424,5 @@ case "$step" in
                 echo "when all finish: ./run_main.sh heldout analyze" ;;
               *) echo "unknown step heldout $sub"; exit 1 ;;
             esac ;;
-  *) sed -n '2,86p' "$0"; exit 1 ;;
+  *) sed -n '2,89p' "$0"; exit 1 ;;
 esac
